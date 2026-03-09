@@ -1,8 +1,6 @@
 import type { RouteResponse, LearnResponse } from '../shared/types.js';
 import { estimateTokens } from '../budget/token-estimator.js';
 
-export { estimateTokens } from '../budget/token-estimator.js';
-
 const HEADER = '[HARNESS v1]';
 const MAX_ROUTE_TOKENS = 200;
 

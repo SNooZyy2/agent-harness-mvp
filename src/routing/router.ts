@@ -1,5 +1,6 @@
 import type { RouteRequest, RouteResponse, HarnessDb } from '../shared/types.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
+import { hashEmbed } from '../shared/hash-embed.js';
 
 /**
  * HarnessRouter — wraps @ruvector/router VectorDb for semantic routing.
@@ -195,37 +196,3 @@ function tierToModel(tier: 'haiku' | 'sonnet' | 'opus'): string {
   }
 }
 
-/**
- * Simple deterministic hash-based embedding for task descriptions.
- * Produces a 384-dim Float32Array from text via FNV-1a hash sliding window.
- * NOT semantic — purely for HNSW structural similarity.
- * Will be replaced by ONNX model embeddings when available.
- */
-function hashEmbed(text: string): Float32Array {
-  const dims = 384;
-  const vec = new Float32Array(dims);
-  const normalized = text.toLowerCase().trim();
-
-  // Generate embedding via character n-gram hashing
-  for (let i = 0; i < normalized.length; i++) {
-    // FNV-1a inspired hash for each position
-    let hash = 2166136261;
-    const end = Math.min(i + 5, normalized.length);
-    for (let j = i; j < end; j++) {
-      hash ^= normalized.charCodeAt(j);
-      hash = Math.imul(hash, 16777619);
-    }
-    const idx = Math.abs(hash) % dims;
-    vec[idx] += 1.0;
-  }
-
-  // L2 normalize
-  let norm = 0;
-  for (let i = 0; i < dims; i++) norm += vec[i]! * vec[i]!;
-  norm = Math.sqrt(norm);
-  if (norm > 0) {
-    for (let i = 0; i < dims; i++) vec[i]! /= norm;
-  }
-
-  return vec;
-}

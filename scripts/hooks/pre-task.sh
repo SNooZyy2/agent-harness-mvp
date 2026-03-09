@@ -4,18 +4,11 @@
 # If sidecar is down: no output, Claude routes normally (K33 Level 0)
 
 INPUT=$(cat)
-PORT="${HARNESS_PORT:-7428}"
+PORT="${HARNESS_PORT:-7420}"
 
-# Extract task description from hook input JSON
-# Claude Code sends: {"tool_name":"Task","tool_input":{"description":"...",...}}
-TASK_DESC=$(echo "$INPUT" | sed -n 's/.*"description"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-if [ -z "$TASK_DESC" ]; then
-  exit 0
-fi
-
-BODY="{\"taskDescription\":\"${TASK_DESC}\"}"
-
-RESULT=$(echo "$BODY" | curl -s --max-time 2 \
+# Forward the full hook payload to the sidecar (ADR-002: transparent relay)
+# The sidecar extracts what it needs from the JSON — no client-side parsing
+RESULT=$(printf '%s' "$INPUT" | curl -s --max-time 2 \
   -H "Content-Type: application/json" \
   -H "Accept: text/plain" \
   -d @- \

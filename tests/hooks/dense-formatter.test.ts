@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { formatRouteResponse, formatLearnResponse, estimateTokens } from '../../src/hooks/dense-formatter.js';
+import { formatRouteResponse, formatLearnResponse } from '../../src/hooks/dense-formatter.js';
+import { estimateTokens } from '../../src/budget/token-estimator.js';
 import type { RouteResponse, LearnResponse } from '../../src/shared/types.js';
 
 describe('estimateTokens', () => {

@@ -7,6 +7,7 @@ import { NativeAccelerator } from './native-accelerator.js';
 import { HarnessRouter } from '../routing/router.js';
 import { TrajectoryRecorder } from '../learning/trajectory.js';
 import { formatRouteResponse, formatLearnResponse } from '../hooks/dense-formatter.js';
+import { TokenBudget, type BudgetSlot } from '../budget/token-ceiling.js';
 
 export class SidecarServer {
   private server: http.Server | null = null;
@@ -121,11 +122,11 @@ export class SidecarServer {
     }
     if (method === 'POST' && url.pathname === '/route') {
       const acceptsText = (req.headers.accept ?? '').includes('text/plain');
-      return this.handleBody(req, (body) => this.handleRoute(body, res, acceptsText));
+      return this.handleBody(req, res, (body) => this.handleRoute(body, res, acceptsText));
     }
     if (method === 'POST' && url.pathname === '/learn') {
       const acceptsText = (req.headers.accept ?? '').includes('text/plain');
-      return this.handleBody(req, (body) => this.handleLearn(body, res, acceptsText));
+      return this.handleBody(req, res, (body) => this.handleLearn(body, res, acceptsText));
     }
 
     res.writeHead(404);
@@ -170,7 +171,8 @@ export class SidecarServer {
 
     let request: RouteRequest;
     try {
-      request = JSON.parse(body) as RouteRequest;
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      request = normalizeRouteRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
     } catch (e) {
       res.writeHead(400);
@@ -178,7 +180,27 @@ export class SidecarServer {
       return;
     }
 
-    const response = this.router.route(request);
+    const routeResult = this.router.route(request);
+
+    // Assemble enrichment via TokenBudget (ADR-004 §004.3)
+    const budget = new TokenBudget();
+    const slots: BudgetSlot[] = [
+      { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: budget.slotBudgets.routing },
+    ];
+    // Add enrichment data as lower-priority slots if available
+    if (routeResult.enrichment) {
+      for (const [key, value] of Object.entries(routeResult.enrichment)) {
+        slots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens: budget.slotBudgets.session });
+      }
+    }
+    const assembled = budget.assemble(slots);
+
+    const response = {
+      ...routeResult,
+      totalTokens: assembled.totalTokens,
+      droppedPriorities: assembled.droppedPriorities,
+    };
+
     if (acceptsText) {
       res.setHeader('Content-Type', 'text/plain');
       res.writeHead(200);
@@ -198,7 +220,8 @@ export class SidecarServer {
 
     let request: LearnRequest;
     try {
-      request = JSON.parse(body) as LearnRequest;
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      request = normalizeLearnRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
       if (!request.model) throw new Error('model required');
     } catch (e) {
@@ -218,11 +241,70 @@ export class SidecarServer {
     }
   }
 
-  private handleBody(req: http.IncomingMessage, handler: (body: string) => void): void {
+  private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => handler(Buffer.concat(chunks).toString()));
+    req.on('error', () => {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'request_error' }));
+    });
+    req.on('end', () => {
+      try {
+        handler(Buffer.concat(chunks).toString());
+      } catch (e) {
+        if (!res.headersSent) {
+          res.writeHead(500);
+          res.end(JSON.stringify({ error: 'internal_error', detail: (e as Error).message }));
+        }
+      }
+    });
   }
+}
+
+/**
+ * Normalize a raw JSON payload into a RouteRequest.
+ * Accepts both direct { taskDescription } and Claude hook format { tool_input: { description } }.
+ */
+function normalizeRouteRequest(parsed: Record<string, unknown>): RouteRequest {
+  if (parsed.taskDescription) {
+    return parsed as unknown as RouteRequest;
+  }
+  const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
+  if (toolInput?.description) {
+    return {
+      taskDescription: String(toolInput.description),
+      sessionId: parsed.sessionId as number | undefined,
+      agentType: parsed.agentType as string | undefined,
+    };
+  }
+  throw new Error('taskDescription required');
+}
+
+/**
+ * Normalize a raw JSON payload into a LearnRequest.
+ * Accepts both direct { taskDescription, model, outcome } and Claude hook format.
+ */
+function normalizeLearnRequest(parsed: Record<string, unknown>): LearnRequest {
+  if (parsed.taskDescription && parsed.model) {
+    return parsed as unknown as LearnRequest;
+  }
+  const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
+  const toolResult = parsed.tool_result as Record<string, unknown> | undefined;
+  if (toolInput?.description) {
+    return {
+      taskDescription: String(toolInput.description),
+      model: String(parsed.model ?? toolResult?.model ?? 'claude-sonnet-4-6'),
+      outcome: (toolResult?.outcome as LearnRequest['outcome']) ?? 'success',
+      sessionId: (parsed.sessionId as number) ?? 0,
+      recommendedModel: parsed.recommendedModel as string | undefined,
+      findingsCount: toolResult?.findingsCount as number | undefined,
+      linesAnalyzed: toolResult?.linesAnalyzed as number | undefined,
+      totalLines: toolResult?.totalLines as number | undefined,
+      hasHighSeverity: toolResult?.hasHighSeverity as boolean | undefined,
+      durationMs: toolResult?.durationMs as number | undefined,
+    };
+  }
+  throw new Error('taskDescription required');
 }
 
 function isProcessAlive(pid: number): boolean {
