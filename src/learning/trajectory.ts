@@ -1,6 +1,5 @@
 import type { LearnRequest, LearnResponse, HarnessDb } from '../shared/types.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
-import { hashActivations } from '../shared/hash-embed.js';
 
 /**
  * TrajectoryRecorder — records task outcomes as SONA trajectories (ADR-003).
@@ -82,75 +81,57 @@ export class TrajectoryRecorder {
     }
 
     // Auto-tick every 10 trajectories (ADR-003: whichever comes first, 10 or 5min)
-    // Runs async via setImmediate to avoid blocking the /learn response (ADR-003: non-blocking)
     this.trajectoryCount++;
     if (this.sonaEngine && this.trajectoryCount % 10 === 0) {
-      const engine = this.sonaEngine;
-      setImmediate(() => { try { engine.tick(); } catch { /* non-fatal */ } });
+      try { this.sonaEngine.tick(); } catch { /* non-fatal */ }
     }
 
-    // Record to harness.db — atomic transaction for multi-table writes (ADR-001)
-    const trajectoryStmt = this.harnessDb.db.prepare(`
+    // Record to harness.db
+    const stmt = this.harnessDb.db.prepare(`
       INSERT INTO sona_trajectories (session_id, task_description, model, quality, outcome, duration_ms)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
-    const decisionStmt = this.harnessDb.db.prepare(`
-      INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, basis, diverged)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    const divergenceStmt = this.harnessDb.db.prepare(`
-      INSERT INTO routing_divergences (session_id, task_category, recommended_model, actual_model, outcome, quality)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
+    const result = stmt.run(
+      request.sessionId ?? null,
+      request.taskDescription,
+      request.model,
+      quality,
+      request.outcome ?? 'success',
+      request.durationMs ?? null,
+    );
+    const trajectoryId = Number(result.lastInsertRowid);
 
-    const recordAll = this.harnessDb.db.transaction(() => {
-      const result = trajectoryStmt.run(
+    // Record routing decision for divergence tracking (ADR-004)
+    if (request.recommendedModel) {
+      this.harnessDb.db.prepare(`
+        INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, basis, diverged)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        trajectoryId,
         request.sessionId ?? null,
-        request.taskDescription,
+        request.recommendedModel,
         request.model,
-        quality,
-        request.outcome ?? 'success',
-        request.durationMs ?? null,
+        0.5,
+        'heuristic',
+        diverged ? 1 : 0,
       );
-      const trajectoryId = Number(result.lastInsertRowid);
 
-      if (request.recommendedModel) {
-        decisionStmt.run(
-          trajectoryId,
+      // Record divergence if applicable
+      if (diverged) {
+        this.harnessDb.db.prepare(`
+          INSERT INTO routing_divergences (session_id, recommended_model, actual_model, outcome, quality)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(
           request.sessionId ?? null,
           request.recommendedModel,
           request.model,
-          request.routeConfidence ?? 0.5,
-          request.routeBasis ?? 'heuristic',
-          diverged ? 1 : 0,
+          request.outcome ?? 'success',
+          quality,
         );
-
-        if (diverged) {
-          divergenceStmt.run(
-            request.sessionId ?? null,
-            request.taskCategory ?? '',
-            request.recommendedModel,
-            request.model,
-            request.outcome ?? 'success',
-            quality,
-          );
-        }
       }
-
-      return trajectoryId;
-    });
-
-    const trajectoryId = recordAll();
+    }
 
     return { trajectoryId, quality, divergence: diverged };
-  }
-
-  isSonaAvailable(): boolean {
-    return this.sonaEngine !== null;
-  }
-
-  getSonaEngine(): SonaEngineLike | null {
-    return this.sonaEngine;
   }
 
   getSonaStats(): Record<string, unknown> | null {
@@ -199,6 +180,38 @@ function computeQuality(request: LearnRequest): number {
     + SEVERITY_WEIGHT * severityScore;
 
   return Math.max(0, Math.min(1, Math.round(raw * 1000) / 1000));
+}
+
+/**
+ * Generate activation vector for SONA trajectory from task description.
+ * Simple hash-based embedding (same approach as router's hashEmbed).
+ * Returns plain number[] since SonaEngine expects that.
+ */
+function hashActivations(text: string): number[] {
+  const dims = 384;
+  const vec = new Array<number>(dims).fill(0);
+  const normalized = text.toLowerCase().trim();
+
+  for (let i = 0; i < normalized.length; i++) {
+    let hash = 2166136261;
+    const end = Math.min(i + 5, normalized.length);
+    for (let j = i; j < end; j++) {
+      hash ^= normalized.charCodeAt(j);
+      hash = Math.imul(hash, 16777619);
+    }
+    const idx = Math.abs(hash) % dims;
+    vec[idx]! += 1.0;
+  }
+
+  // L2 normalize
+  let norm = 0;
+  for (let i = 0; i < dims; i++) norm += vec[i]! * vec[i]!;
+  norm = Math.sqrt(norm);
+  if (norm > 0) {
+    for (let i = 0; i < dims; i++) vec[i]! /= norm;
+  }
+
+  return vec;
 }
 
 export { computeQuality };

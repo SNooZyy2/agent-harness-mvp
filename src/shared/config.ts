@@ -1,6 +1,6 @@
 import { type HarnessConfig } from './types.js';
 
-const DEFAULT_PORT = 7420;
+const DEFAULT_PORT = 7428;
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 const DEFAULT_MAX_MEMORY_MB = 200;
