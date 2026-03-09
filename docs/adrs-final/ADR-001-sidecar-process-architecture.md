@@ -81,7 +81,7 @@ The sidecar is a single Node.js process that:
 │  └── GET  /health       → component status + degradation level       │
 │  Phase 2 (see Combined Endpoint Surface below):                      │
 │  ├── +6 core endpoints (/guard, /record, /init, /shutdown, etc.)     │
-│  └── +4 swarm endpoints (/swarm/init, /swarm/route, etc. per ADR-009)│
+│  └── Swarm endpoints deferred to Phase 3+ (per ADR-009/ADR-010)      │
 │                                                                      │
 │  State (harness.db, SQLite WAL, single-writer)                       │
 │  ├── sona_trajectories (schema: ADR-003)                             │
@@ -265,7 +265,7 @@ The full sidecar endpoint surface is 14 endpoints across all phases:
 |-------|-----------|------------|
 | Phase 1 | `POST /route`, `POST /learn`, `GET /health`, `GET /stats` | ADR-001, ADR-002 |
 | Phase 2 | `POST /guard`, `POST /record`, `POST /init`, `POST /shutdown`, `GET /query`, `POST /consolidate` | ADR-001, ADR-002 |
-| Phase 2 (Swarm) | `POST /swarm/init`, `POST /swarm/route`, `POST /swarm/complete`, `GET /swarm/status` | ADR-009 |
+| Phase 3+ (Deferred) | `POST /swarm/init`, `POST /swarm/route`, `POST /swarm/complete`, `GET /swarm/status` | ADR-009 (Deferred per ADR-010) |
 
 ADR-004's originally proposed `/route-outcome` is merged into `/learn` (divergence tracking is a computation within the learn handler). ADR-004's `/enrich` is merged into `/route` (the route response already includes enrichment data per ADR-002's output format).
 
@@ -393,7 +393,7 @@ Align harness endpoints with ruflo's extension architecture. The sidecar becomes
 
 - **Eliminates 500–3000ms per-hook latency.** Native packages loaded once, HTTP calls <50ms target.
 - **Closes the learning loop.** SONA receives trajectories from every post-task hook — the single most impactful fix.
-- **Single integration point.** One package, one process, 14 endpoints (4 Phase 1, 10 Phase 2). Replaces 7 routing systems (6 TS facades + 1 genuine native), 100+ MCP tools, and CLI dispatch.
+- **Single integration point.** One package, one process, 10 endpoints (4 Phase 1, 6 Phase 2; swarm endpoints deferred per ADR-010). Replaces 7 routing systems (6 TS facades + 1 genuine native), 100+ MCP tools, and CLI dispatch.
 - **Graceful degradation built in.** `Promise.allSettled` already handles partial native failures. Degradation hierarchy (ADR-007) extends this to runtime.
 - **Research.db stays untouched.** Agent workflows continue unchanged. Sidecar reads but never writes.
 

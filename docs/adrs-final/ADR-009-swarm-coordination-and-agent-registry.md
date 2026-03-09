@@ -1,10 +1,16 @@
 # ADR-009: Swarm Coordination & Agent Registry
 
-**Status:** Proposed
+**Status:** Deferred (per ADR-010 — single-agent-first pivot)
+**Original Status:** Proposed
 **Date:** 2026-03-09
+**Deferred:** 2026-03-09
 **Deciders:** Engineering
 **Related:** ADR-001 (Sidecar Architecture), ADR-003 (Learning Loop), ADR-004 (Model Routing), ADR-005 (Token Budget), ADR-007 (Resilience), ADR-008 (Phasing)
 **Derived from:** Forgotten Features Analysis (2026-03-09), cross-ADR review Q1-Q20
+
+---
+
+> **Deferral Notice (ADR-010):** This ADR is deferred until the single-agent harness (ADR-001 through ADR-008, Phase 1-2) is proven and stable. The research data shows swarm-coordination has only 47% genuine coverage vs 73-100% for single-agent domains. Building swarm on unproven foundations amplifies risk. All swarm work is Phase 3+ scope. The designs below remain valid as forward-looking architecture — they are not cancelled, only sequenced after single-agent maturity.
 
 ---
 
@@ -485,9 +491,11 @@ CREATE TABLE swarm_partial_results (
 
 ## Implementation Path
 
-### Phase 2 Scope (after ADR-001 Phase 1)
+### Phase 4 Scope (after Phases 1–3 — per ADR-010)
 
-This ADR is Phase 2 work. It depends on Phase 1 (sidecar shell with `/route` and `/learn`). Within Phase 2, the 7 Parts are ordered by dependency:
+> **ADR-010 revision:** This ADR was originally Phase 2. It is now Phase 4, blocked until the single-agent harness is proven across 50+ sessions (Phase 3 exit criteria). The implementation steps below remain valid but are renumbered to Phase 4.
+
+This ADR is Phase 4 work. It depends on Phases 1–3 (stable single-agent harness with proven routing and learning). Within Phase 4, the 7 Parts are ordered by dependency:
 
 | Step | Part | Deliverable | Est. LOC | Dependencies |
 |------|------|-------------|----------|--------------|

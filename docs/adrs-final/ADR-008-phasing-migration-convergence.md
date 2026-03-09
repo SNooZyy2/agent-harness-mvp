@@ -1,9 +1,9 @@
 # ADR-008: Phasing, Migration & Convergence
 
-**Status:** Proposed
+**Status:** Proposed (Revised 2026-03-09 per ADR-010 single-agent-first pivot)
 **Date:** 2026-03-08
 **Deciders:** Engineering
-**Related:** ADR-001 (Sidecar Architecture), ADR-002 (Hook Bridge), ADR-003 (Learning Loop), ADR-004 (Routing & Determinism), ADR-005 (Token Budget), ADR-006 (Symbol Index), ADR-007 (Resilience)
+**Related:** ADR-001 (Sidecar Architecture), ADR-002 (Hook Bridge), ADR-003 (Learning Loop), ADR-004 (Routing & Determinism), ADR-005 (Token Budget), ADR-006 (Symbol Index), ADR-007 (Resilience), ADR-010 (Single-Agent-First Pivot)
 **Derived from:** Questions F17, F19, L35, L36, M37, M38, E15, G22
 
 ---
@@ -99,25 +99,44 @@ Proves: *Routing quality improves with code context (symbol index + EWC).*
 
 - Symbol index: tree-sitter extraction, SQLite storage, git-diff staleness detection (ADR-006)
 - EWC integration: `@ruvector/ruvllm` EwcManager protects learned routes from catastrophic forgetting
-- CLAUDE.md section pruning: remove ~80 lines of routing/swarm logic the harness replaces (per L36 Phase 2)
+- CLAUDE.md section pruning: remove routing directives the harness replaces (~500 tokens, per L36 Phase 2). Swarm-related CLAUDE.md sections are NOT pruned at this phase (per ADR-010).
 - Session-start hook: initialize sidecar if not running
 - AIDefence consolidation: adopt `@claude-flow/aidefence` `ThreatDetectionService` (25 regex, 468 LOC) as canonical scanner; fix PII `lastIndex` bug; deprecate ruvbot's duplicate `AIDefenceGuard.ts` (28 regex, 763 LOC); strip dead types (`BehavioralAnalysisResult`, `PolicyVerificationResult` — zero implementation behind them); wire learning service to `harness.db` instead of `InMemoryVectorStore` (see `adr-reviews/forgotten-features-aidefence.md`)
 
-**Exit criteria:** Routing accuracy on Tier 2 shadow testing ≥ 70% (10 points above Phase 1's 60% gate). EWC prevents accuracy regression when new task types are introduced.
+**Exit criteria:** Routing accuracy on Tier 2 shadow testing ≥ 70% (10 points above Phase 1's 60% gate). EWC prevents accuracy regression when new task types are introduced. Single-agent harness is stable across 20+ sessions.
 
-**Phase 3: Optimization & Multi-Tenancy — ~400 additional lines**
+**Phase 3: Hardening & Optimization — ~400 additional lines**
+
+Proves: *The single-agent harness is production-grade and delivers measurable ROI.*
+
+> **ADR-010 change:** This phase was previously "Optimization & Multi-Tenancy" with swarm-related work. It is now focused on hardening the single-agent foundation before any swarm work begins.
 
 - Agent Booster WASM bypass for trivial edits (fix current `npx` security risk)
 - `@ruvector/attention` MoE scoring for multi-factor routing
 - `@ruvector/graph-node` for dependency-graph-aware routing
 - Workflow separation via embedding prefix (research vs coding routing tables, per J30)
 - UserPromptSubmit hook for pre-routing
-
-**Phase 4: Scale & Background Work — ~300 additional lines**
-
 - Worker daemon for periodic SONA consolidation
-- `@ruvector/gnn` tensor compression for memory management
+- Performance benchmarking: measure actual token savings, routing accuracy, learning velocity across 50+ sessions
+
+**Exit criteria:** Tier 3 A/B testing shows learned routing beats baseline by ≥ 10 percentage points over 50-decision window. Agent Booster uses real WASM. Single-agent harness has been running in production for 50+ sessions.
+
+**Phase 4: Swarm Coordination (Deferred — per ADR-010)**
+
+Proves: *Multi-agent coordination benefits from harness awareness.*
+
+> **ADR-010 change:** All swarm work is deferred to Phase 4. This phase does NOT begin until Phase 3 exit criteria are met. See ADR-009 (Deferred) for the full swarm design. The rationale: swarm-coordination has only 47% genuine coverage in the research data, making it the highest-risk domain. Building swarm on an unproven single-agent foundation amplifies that risk.
+
+- Adopt v3 swarm primitives (~14K LOC per ADR-009 Part 1) after verification
+- Agent type specification table (ADR-009 Part 2)
+- Swarm-level token budget (ADR-009 Part 3)
+- Auto-synthesis trigger (ADR-009 Part 4)
+- Swarm-level meta-strategy learning (ADR-009 Part 5)
+- Harness-swarm integration endpoints: `/swarm/init`, `/swarm/route`, `/swarm/complete`, `/swarm/status` (ADR-009 Part 6)
+- Model escalation on failure (ADR-009 Part 7)
+- `@ruvector/gnn` tensor compression for memory management at swarm scale
 - Federated learning across sessions
+- CLAUDE.md swarm-section pruning (~1,500 tokens)
 
 ### Part 2: Execution Primitive Strategy (M37, E15, G22)
 
@@ -273,7 +292,7 @@ All existing routing sections remain as documentation and K33 Level 0 fallback.
 
 **Phase 2 (after Tier 2 shadow testing validates ≥ 70%): Slim routing sections**
 
-Replace ~80 lines of swarm activation rules, model routing tables, trigger phrases, routing authority declarations, and anti-drift rules with:
+Replace model routing tables, routing authority declarations, and redundant routing directives (~500 tokens) with:
 
 ```markdown
 ## Routing
@@ -285,9 +304,9 @@ For manual routing: `curl localhost:7420/route -d '{"task": "description"}'`
 
 Keep behavioral rules, file org, architecture, build/test, security, concurrency — untouched.
 
-**Phase 3 (after 50+ live sessions): Slim agent catalog**
+**Phase 3 (after 50+ live sessions, single-agent stable): Slim agent catalog**
 
-Remove the 60+ agent type catalog. The harness selects agent types automatically. Claude only needs agent categories for human-readable status messages, not the full menu.
+Remove the 60+ agent type catalog. The harness selects agent types automatically. Claude only needs agent categories for human-readable status messages, not the full menu. Swarm activation rules, trigger phrases, and research swarm compositions (~1,500 tokens) are pruned only when Phase 4 swarm coordination is active (per ADR-010).
 
 **What stays permanently (~210 lines, down from ~520):**
 
@@ -356,14 +375,19 @@ From neither (new): Proper SonaEngine initialization (1-arg constructor per NAPI
 ### Phase Dependencies
 
 ```
-Phase 1 ─────────────────────────► Phase 2 ──────────► Phase 3 ──────► Phase 4
-(Learning loop)                    (Code context)       (Optimization)  (Scale)
-                                        │
-  Tier 1 replay ──► Tier 2 shadow ──► Active mode ──► Tier 3 A/B
-  (≥60% accuracy)   (5 sessions)       (L36 Phase 2)   (steady-state)
-                                        │
-                                   CLAUDE.md slim       Agent catalog
-                                   (~80 lines cut)      removed
+Phase 1 ──────────────► Phase 2 ──────────► Phase 3 ──────────► Phase 4
+(Learning loop)          (Code context)       (Hardening)          (Swarm — deferred)
+   │                          │                    │                    │
+   │                          │                    │              ADR-009 scope
+   │                          │                    │              (47% genuine coverage
+   │                          │                    │               — highest risk domain)
+   │                          │                    │
+  Tier 1 replay          Tier 2 shadow        Tier 3 A/B         Swarm validation
+  (≥60% accuracy)        (5 sessions)         (50+ sessions)     (after single-agent stable)
+                              │                    │
+                         CLAUDE.md routing    CLAUDE.md swarm
+                         sections cut         sections cut
+                         (~500 tokens)        (~1,500 tokens)
 ```
 
 ### Component-to-Phase Mapping
@@ -393,23 +417,29 @@ Phase 1 ────────────────────────
 │  │ Fix PII bug, deprecate ruvbot duplicate  │                  │
 │  └──────────────────────────────────────────┘                  │
 ├─────────────────────────────────────────────────────────────────┤
-│                    PHASE 3 (~400 LOC)                           │
+│                    PHASE 3 (~400 LOC) — Hardening               │
 │                                                                 │
 │  ┌──────────────┐  ┌───────────┐  ┌───────────────────┐       │
 │  │ Agent Booster │  │ MoE       │  │ Workflow isolation │       │
 │  │ (real WASM)   │  │ attention │  │ (embedding prefix) │       │
 │  └──────────────┘  └───────────┘  └───────────────────┘       │
-│  ┌──────────────┐                                              │
-│  │ Graph-node   │                                              │
-│  │ (dep graph)  │                                              │
-│  └──────────────┘                                              │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐     │
+│  │ Graph-node   │  │ Worker daemon │  │ Perf benchmarks  │     │
+│  │ (dep graph)  │  │ (background)  │  │ (50+ sessions)   │     │
+│  └──────────────┘  └──────────────┘  └──────────────────┘     │
 ├─────────────────────────────────────────────────────────────────┤
-│                    PHASE 4 (~300 LOC)                           │
+│              PHASE 4 (~340+ LOC) — Swarm (DEFERRED, ADR-010)    │
+│              Blocked until Phase 3 exit criteria met            │
 │                                                                 │
-│  ┌──────────────┐  ┌───────────┐  ┌───────────────────┐       │
-│  │ Worker daemon │  │ GNN       │  │ Federated learning │       │
-│  │ (background)  │  │ compress  │  │ (cross-session)    │       │
-│  └──────────────┘  └───────────┘  └───────────────────┘       │
+│  ┌──────────────┐  ┌───────────────┐  ┌──────────────────┐    │
+│  │ V3 swarm     │  │ Agent type    │  │ Swarm token      │    │
+│  │ primitives   │  │ specs         │  │ budget           │    │
+│  │ (ADR-009)    │  │ (ADR-009)     │  │ (ADR-009)        │    │
+│  └──────────────┘  └───────────────┘  └──────────────────┘    │
+│  ┌──────────────┐  ┌───────────────┐  ┌──────────────────┐    │
+│  │ Auto-synth   │  │ Meta-strategy │  │ GNN compress     │    │
+│  │ trigger      │  │ learning      │  │ + federated      │    │
+│  └──────────────┘  └───────────────┘  └──────────────────┘    │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -632,15 +662,19 @@ Build synthetic test tasks instead of replaying real sessions. **Rejected per F1
 - EWC prevents accuracy regression when new task types are introduced (test by adding coding tasks after research-only seeding)
 - Symbol index improves routing accuracy by ≥ 5 percentage points vs Phase 1
 
-**Phase 3 gate (before v3 integration):**
+**Phase 3 gate (before swarm work begins — per ADR-010):**
 - Tier 3 A/B: learned routing beats baseline by ≥ 10 percentage points over 50-decision window
 - Workflow separation (research vs coding) produces distinct routing patterns
 - Agent Booster uses real WASM (not `npx` subprocess)
+- Single-agent harness has been running in production for 50+ sessions with stable metrics
+- No degradation level drops below Level 3 for >5% of sessions
 
-**Phase 4 gate (before declaring convergence):**
+**Phase 4 gate (before declaring swarm convergence):**
+- V3 swarm primitives verified against sidecar (ADR-009 Part 1)
 - Harness code publishes as v3 package without breaking v3 build
 - At least 3 of v3's CRITICAL findings resolved using harness reference
 - Combined system passes v3's existing test suites
+- 10+ swarm completions with non-null quality scores
 
 ## References
 

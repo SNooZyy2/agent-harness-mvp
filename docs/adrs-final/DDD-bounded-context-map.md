@@ -384,10 +384,12 @@ DependencyGraph (from @ruvector/graph-node)
 
 ---
 
-## 6. Swarm Context
+## 6. Swarm Context (DEFERRED — Phase 4, per ADR-010)
+
+> **Deferral Notice:** This context is deferred until the single-agent harness (Phases 1-3) is proven and stable. Research data shows swarm-coordination has only 47% genuine coverage. The designs below remain valid as forward-looking architecture.
 
 **Module:** Swarm coordination layer (~340 new LOC on ~14K adopted from v3)
-**Role:** Supporting Domain (Phase 2)
+**Role:** Supporting Domain (Phase 4 — deferred per ADR-010)
 **Relationship to Sidecar Core:** Customer-Supplier (sidecar supplies `/swarm/*` endpoints, swarm consumes)
 **Relationship to Learning:** Customer-Supplier (learning records swarm-level trajectories; swarm consumes per-agent routing)
 **Relationship to Routing:** Customer-Supplier (routing provides per-agent model recommendations within swarm context)
@@ -516,10 +518,10 @@ hnsw_snapshot         (Routing Context)            exclusions     (ignored paths
 harness_metrics       (Sidecar Core)               symbols        (Index Context, per ADR-006)
 metadata              (Sidecar Core, ADR-006)
 symbol_embeddings     (Index Context, Ph2)
-agent_type_specs      (Swarm Context, ADR-009 Ph2)
-swarm_budgets         (Swarm Context, ADR-009 Ph2)
-swarm_trajectories    (Swarm Context, ADR-009 Ph2)
-swarm_partial_results (Swarm Context, ADR-009 Ph2)
+agent_type_specs      (Swarm Context, ADR-009 Ph4 — deferred per ADR-010)
+swarm_budgets         (Swarm Context, ADR-009 Ph4 — deferred per ADR-010)
+swarm_trajectories    (Swarm Context, ADR-009 Ph4 — deferred per ADR-010)
+swarm_partial_results (Swarm Context, ADR-009 Ph4 — deferred per ADR-010)
 ```
 
 > **Schema authority:** Learning-related tables (`sona_trajectories`, `sona_patterns`, `ewc_state`, `routing_decisions`) are authoritatively defined in ADR-003. ADR-001's original draft schemas are superseded. Symbol structural data stays in research.db per ADR-006 (revising E16).

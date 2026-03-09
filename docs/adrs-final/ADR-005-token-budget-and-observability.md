@@ -146,14 +146,16 @@ The harness replaces existing CLAUDE.md sections that perform routing and orches
 
 | Prunable Section | Estimated Tokens | Reason Prunable |
 |-----------------|-----------------|-----------------|
-| Swarm Activation Rules | ~500 | Harness handles routing |
 | 3-Tier Model Routing table | ~300 | Harness selects models |
 | Model Routing Authority | ~200 | Harness enforces this |
-| Trigger Phrases table | ~400 | Harness detects these |
-| Research Swarm Compositions | ~600 | Harness orchestrates these |
-| **Total prunable** | **~2,000** | |
+| Redundant routing directives | ~300 | Harness replaces manual routing instructions |
+| **Total prunable (Phase 1-2)** | **~800** | |
+| Swarm Activation Rules | ~500 | Deferred — harness doesn't yet handle swarm (ADR-010) |
+| Trigger Phrases table | ~400 | Deferred — swarm-related, revisit at Phase 3+ |
+| Research Swarm Compositions | ~600 | Deferred — swarm-related, revisit at Phase 3+ |
+| **Total prunable (Phase 3+)** | **~1,500** | |
 
-**Net token impact:** Harness adds ≤1,000 tokens, removes ~2,000 tokens. Net savings: ~1,000 tokens per agent (~10% reduction in prompt overhead).
+**Net token impact (Phases 1-2):** Harness adds ≤1,000 tokens, removes ~800 tokens of routing directives. Roughly break-even on token overhead, with better information density. Full ~2,300 token savings realized when swarm sections are pruned at Phase 3+ (per ADR-010).
 
 ### Break-Even Analysis
 
@@ -424,8 +426,8 @@ Phase-gated removal of harness-equivalent CLAUDE.md sections:
 | Phase | Condition | Action |
 |-------|-----------|--------|
 | Phase 1 | Sidecar running, routing active | Remove "3-Tier Model Routing" table (~300 tokens) |
-| Phase 2 | Routing accuracy >0.5 for 20+ dispatches | Remove "Swarm Activation Rules" (~500 tokens) |
-| Phase 3 | Full harness operational, accuracy >0.7 | Remove "Trigger Phrases" + "Research Swarm Compositions" (~1,000 tokens) |
+| Phase 2 | Routing accuracy >0.5 for 20+ dispatches | Remove "Model Routing Authority" + redundant directives (~500 tokens) |
+| Phase 3+ | Swarm coordination active (ADR-009/ADR-010) | Remove "Swarm Activation Rules" + "Trigger Phrases" + "Research Swarm Compositions" (~1,500 tokens) |
 
 **Each phase is gated on metrics — pruning doesn't happen until the harness proves it can replace the manual rules.** If routing accuracy drops below threshold, pruned sections are restored.
 
