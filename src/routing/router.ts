@@ -171,6 +171,24 @@ export class HarnessRouter {
     };
   }
 
+  /**
+   * Register a learned pattern centroid as a router intent vector (ADR-003 Part 7).
+   * Called by PatternRegistrar after SONA background learning extracts patterns.
+   */
+  addIntent(id: string, vector: Float32Array): boolean {
+    if (!this.vectorDb) return false;
+    try {
+      this.vectorDb.insert(id, vector);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  getVectorCount(): number {
+    return this.vectorDb?.count() ?? 0;
+  }
+
   getStats(): RouterStats {
     return {
       totalRoutes: this.totalRoutes,

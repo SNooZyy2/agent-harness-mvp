@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS sona_trajectories (
 
 -- ADR-003: Pattern clustering state
 CREATE TABLE IF NOT EXISTS sona_patterns (
-  pattern_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pattern_id INTEGER NOT NULL UNIQUE,
   centroid BLOB NOT NULL,
   member_count INTEGER NOT NULL DEFAULT 0,
   avg_quality REAL,
