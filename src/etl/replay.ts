@@ -112,6 +112,13 @@ export class ReplayEngine {
       });
     }
 
+    if (totalSteps === 0 && trajectories.length > 0) {
+      process.stderr.write(JSON.stringify({
+        event: 'replay_warning',
+        message: `${trajectories.length} trajectories produced 0 steps — accuracy is vacuously 1.0`,
+      }) + '\n');
+    }
+
     return {
       totalSteps,
       matchedSteps,

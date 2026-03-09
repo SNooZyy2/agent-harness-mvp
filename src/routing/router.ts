@@ -112,14 +112,16 @@ export class HarnessRouter {
     this.totalRoutes++;
 
     // Check category overrides from prior adjustments (ADR-004 Part 9)
-    if (request.agentType && this.categoryOverrides.has(request.agentType)) {
-      const overrideModel = this.categoryOverrides.get(request.agentType)!;
+    // Overrides are keyed by task_category (from divergence data), not agentType
+    const overrideKey = request.taskCategory ?? request.agentType;
+    if (overrideKey && this.categoryOverrides.has(overrideKey)) {
+      const overrideModel = this.categoryOverrides.get(overrideKey)!;
       const tier = modelToTier(overrideModel);
       this.nativeRoutes++;
       return {
         model: overrideModel,
         confidence: 0.6,
-        reason: `prior-override:${request.agentType}`,
+        reason: `prior-override:${overrideKey}`,
         tier,
       };
     }

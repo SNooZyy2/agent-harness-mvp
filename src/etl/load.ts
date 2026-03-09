@@ -38,7 +38,7 @@ export class EtlLoader {
    */
   load(trajectories: ReadonlyArray<TransformedTrajectory>): LoadResult {
     if (trajectories.length === 0) {
-      return { seededCount: 0, patternsExtracted: 0, durationMs: 0, skipped: false };
+      return { seededCount: 0, patternsExtracted: 0, durationMs: 0, skipped: true };
     }
 
     if (!this.seeder.needsSeeding()) {

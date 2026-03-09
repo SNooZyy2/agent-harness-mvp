@@ -179,17 +179,18 @@ describe('RoutingPriorUpdater (ADR-004 Part 9)', () => {
       expect(adjustments).toHaveLength(0);
     });
 
-    it('handles null task_category gracefully', () => {
+    it('handles empty task_category gracefully', () => {
       const updater = new RoutingPriorUpdater(dbInfo.db);
 
       dbInfo.db.db.prepare(`
         INSERT INTO routing_divergences (session_id, task_category, recommended_model, actual_model, outcome, quality)
-        VALUES (1, NULL, 'sonnet', 'opus', 'success', 0.8)
+        VALUES (1, '', 'sonnet', 'opus', 'success', 0.8)
       `).run();
 
-      // Should not crash
+      // Empty categories are excluded from computeAdjustments
       const adjustments = updater.computeAdjustments();
       expect(Array.isArray(adjustments)).toBe(true);
+      expect(adjustments).toHaveLength(0);
     });
   });
 });

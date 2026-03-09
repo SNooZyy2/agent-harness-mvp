@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS ewc_state (
 CREATE TABLE IF NOT EXISTS routing_divergences (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id INTEGER,
-  task_category TEXT,
+  task_category TEXT NOT NULL DEFAULT '',
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,
   outcome TEXT,

@@ -103,14 +103,15 @@ export function transformTrajectories(
 }
 
 /**
- * Infer max severity from step-level weighted severity aggregate.
+ * Map max severity weight from extract to severity label.
+ * Uses the actual MAX(severity) from the SQL, not an average.
  */
 function inferMaxSeverity(step: ExtractedStep): string | null {
   if (step.findingCount === 0) return null;
 
-  const avgWeight = step.weightedSeverity / step.findingCount;
-  if (avgWeight >= 3.5) return 'CRITICAL';
-  if (avgWeight >= 2.5) return 'HIGH';
-  if (avgWeight >= 1.5) return 'MEDIUM';
+  const maxWeight = step.maxSeverityWeight;
+  if (maxWeight >= 4) return 'CRITICAL';
+  if (maxWeight >= 3) return 'HIGH';
+  if (maxWeight >= 2) return 'MEDIUM';
   return 'LOW';
 }

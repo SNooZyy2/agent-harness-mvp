@@ -32,6 +32,7 @@ export interface RouteRequest {
   readonly taskDescription: string;
   readonly sessionId?: number;
   readonly agentType?: string;
+  readonly taskCategory?: string;
 }
 
 export interface RouteResponse {

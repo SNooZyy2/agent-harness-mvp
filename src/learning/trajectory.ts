@@ -128,7 +128,7 @@ export class TrajectoryRecorder {
         if (diverged) {
           divergenceStmt.run(
             request.sessionId ?? null,
-            request.taskCategory ?? null,
+            request.taskCategory ?? '',
             request.recommendedModel,
             request.model,
             request.outcome ?? 'success',
@@ -143,6 +143,14 @@ export class TrajectoryRecorder {
     const trajectoryId = recordAll();
 
     return { trajectoryId, quality, divergence: diverged };
+  }
+
+  isSonaAvailable(): boolean {
+    return this.sonaEngine !== null;
+  }
+
+  getSonaEngine(): SonaEngineLike | null {
+    return this.sonaEngine;
   }
 
   getSonaStats(): Record<string, unknown> | null {

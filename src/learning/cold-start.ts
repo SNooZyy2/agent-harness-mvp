@@ -37,9 +37,9 @@ export class ColdStartSeeder {
   private readonly sonaEngine: SonaEngineLike | null;
   private readonly harnessDb: HarnessDb;
 
-  constructor(accelerator: NativeAccelerator, harnessDb: HarnessDb) {
+  constructor(accelerator: NativeAccelerator, harnessDb: HarnessDb, sharedEngine?: SonaEngineLike | null) {
     this.harnessDb = harnessDb;
-    this.sonaEngine = this.initSona(accelerator);
+    this.sonaEngine = sharedEngine ?? this.initSona(accelerator);
   }
 
   private initSona(accelerator: NativeAccelerator): SonaEngineLike | null {

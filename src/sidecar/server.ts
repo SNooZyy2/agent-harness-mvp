@@ -13,6 +13,7 @@ import { CircuitBreaker } from '../resilience/circuit-breaker.js';
 import { HealthManager } from '../resilience/health-manager.js';
 import { RoutingPriorUpdater } from '../routing/routing-priors.js';
 import { ColdStartSeeder } from '../learning/cold-start.js';
+import { PatternRegistrar } from '../learning/pattern-registration.js';
 import { extractTrajectories } from '../etl/extract.js';
 import { transformTrajectories } from '../etl/transform.js';
 import { EtlLoader } from '../etl/load.js';
@@ -32,6 +33,9 @@ export class SidecarServer {
   private readonly recorderBreaker = new CircuitBreaker('recorder');
   private readonly healthManager = new HealthManager();
   private priorUpdater: RoutingPriorUpdater | null = null;
+  private patternRegistrar: PatternRegistrar | null = null;
+  private readonly tokenBudget = new TokenBudget();
+  private divergenceCount = 0;
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
     this.config = loadConfig(configOverrides);
@@ -73,8 +77,16 @@ export class SidecarServer {
     // Initialize trajectory recorder
     this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb);
 
+    // Report SONA health (ADR-007)
+    if (this.recorder.isSonaAvailable()) {
+      this.healthManager.reportHealthy('sona');
+    }
+
     // Initialize prior updater (ADR-004 Part 9)
     this.priorUpdater = new RoutingPriorUpdater(this.harnessDb);
+
+    // Initialize pattern registrar (ADR-003 Part 7)
+    this.patternRegistrar = new PatternRegistrar(this.router, this.harnessDb);
 
     // ETL bootstrap: seed SONA from research.db on startup (ADR-008 Part 7)
     this.bootstrapEtl();
@@ -147,7 +159,8 @@ export class SidecarServer {
         if (extracted.length === 0) return;
 
         const transformed = transformTrajectories(extracted);
-        const seeder = new ColdStartSeeder(this.accelerator, this.harnessDb);
+        const sharedEngine = this.recorder?.getSonaEngine() ?? null;
+        const seeder = new ColdStartSeeder(this.accelerator, this.harnessDb, sharedEngine);
         const loader = new EtlLoader({ seeder });
         const result = loader.load(transformed);
 
@@ -222,6 +235,7 @@ export class SidecarServer {
       trajectoryCount: this.harnessDb.getTrajectoryCount(),
       patternCount: this.harnessDb.getPatternCount(),
       routerStats: this.router?.getStats() ?? null,
+      patternRegistrarAvailable: this.patternRegistrar !== null,
     };
     res.writeHead(200);
     res.end(JSON.stringify(stats));
@@ -265,17 +279,16 @@ export class SidecarServer {
     }
 
     // Assemble enrichment via TokenBudget (ADR-004 §004.3)
-    const budget = new TokenBudget();
     const slots: BudgetSlot[] = [
-      { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: budget.slotBudgets.routing },
+      { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
     ];
     // Add enrichment data as lower-priority slots if available
     if (routeResult.enrichment) {
       for (const [key, value] of Object.entries(routeResult.enrichment)) {
-        slots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens: budget.slotBudgets.session });
+        slots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens: this.tokenBudget.slotBudgets.session });
       }
     }
-    const assembled = budget.assemble(slots);
+    const assembled = this.tokenBudget.assemble(slots);
 
     const response = {
       ...routeResult,
@@ -331,14 +344,17 @@ export class SidecarServer {
       return;
     }
 
-    // Trigger prior update after divergence (ADR-004 Part 9)
+    // Trigger prior update every 10 divergences (ADR-004: periodic, not per-request)
     if (response.divergence && this.priorUpdater && this.router) {
-      try {
-        const adjustments = this.priorUpdater.computeAdjustments();
-        if (adjustments.length > 0) {
-          this.router.applyPriorAdjustments(adjustments);
-        }
-      } catch { /* fail-open: prior update failure is non-fatal */ }
+      this.divergenceCount++;
+      if (this.divergenceCount % 10 === 0) {
+        try {
+          const adjustments = this.priorUpdater.computeAdjustments();
+          if (adjustments.length > 0) {
+            this.router.applyPriorAdjustments(adjustments);
+          }
+        } catch { /* fail-open: prior update failure is non-fatal */ }
+      }
     }
 
     if (acceptsText) {
@@ -385,6 +401,7 @@ function normalizeRouteRequest(parsed: Record<string, unknown>): RouteRequest {
       taskDescription: String(toolInput.description),
       sessionId: parsed.sessionId as number | undefined,
       agentType: parsed.agentType as string | undefined,
+      taskCategory: parsed.taskCategory as string | undefined,
     };
   }
   throw new Error('taskDescription required');

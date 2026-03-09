@@ -17,7 +17,7 @@ const MIN_CONFIDENCE = 0.6;
 export interface LearnedPattern {
   readonly patternId: number;
   readonly centroid: Float32Array;
-  confidence: number;
+  readonly confidence: number;
   readonly label: string;
   readonly memberCount: number;
   readonly avgQuality: number;

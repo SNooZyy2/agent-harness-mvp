@@ -96,7 +96,7 @@ export class RoutingPriorUpdater {
           AVG(CASE WHEN recommended_model = actual_model THEN quality ELSE NULL END) as avg_router_quality,
           AVG(CASE WHEN recommended_model != actual_model THEN quality ELSE NULL END) as avg_claude_quality
         FROM routing_divergences
-        WHERE task_category IS NOT NULL
+        WHERE task_category != ''
         GROUP BY task_category
         HAVING COUNT(*) >= ?
       `).all(MIN_OBSERVATIONS) as Array<{

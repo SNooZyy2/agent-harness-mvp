@@ -171,6 +171,31 @@ describe('sidecar round-trip integration (cross-module wiring)', () => {
     expect(Array.isArray(body.droppedPriorities)).toBe(true);
   });
 
+  it('learned priors change subsequent /route response after 10+ divergences', async () => {
+    // Seed 10 divergences for taskCategory "security" where Claude overrides to opus
+    // (prior update triggers every 10 divergences, needs 20 observations for adjustment)
+    // We need 20 divergences total, but trigger check at every 10th
+    for (let i = 0; i < 20; i++) {
+      await request(port, 'POST', '/learn', {
+        taskDescription: `security task ${i}`,
+        model: 'claude-opus-4-6',
+        outcome: 'success',
+        sessionId: 1,
+        recommendedModel: 'claude-sonnet-4-6',
+        taskCategory: 'security',
+      });
+    }
+
+    // Route with taskCategory "security" — should use prior override to opus
+    const res = await request(port, 'POST', '/route', {
+      taskDescription: 'implement user feature',
+      taskCategory: 'security',
+    });
+    const body = res.body as Record<string, unknown>;
+    expect(body.model).toBe('claude-opus-4-6');
+    expect(body.reason).toContain('prior-override');
+  });
+
   it('trajectory count increases after multiple /learn calls', async () => {
     for (let i = 0; i < 3; i++) {
       await request(port, 'POST', '/learn', {
