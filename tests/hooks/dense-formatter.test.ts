@@ -1,0 +1,125 @@
+import { describe, it, expect } from 'vitest';
+import { formatRouteResponse, formatLearnResponse, estimateTokens } from '../../src/hooks/dense-formatter.js';
+import type { RouteResponse, LearnResponse } from '../../src/shared/types.js';
+
+describe('estimateTokens', () => {
+  it('estimates ~4 chars per token (ADR-004 §4.4)', () => {
+    // 40 chars → ~10 tokens
+    const text = 'a'.repeat(40);
+    expect(estimateTokens(text)).toBe(10);
+  });
+
+  it('returns 0 for empty string', () => {
+    expect(estimateTokens('')).toBe(0);
+  });
+
+  it('rounds up partial tokens', () => {
+    // 5 chars → ceil(5/4) = 2
+    expect(estimateTokens('hello')).toBe(2);
+  });
+});
+
+describe('formatRouteResponse', () => {
+  const baseResponse: RouteResponse = {
+    model: 'claude-sonnet-4-6',
+    confidence: 0.92,
+    reason: 'embedding',
+    tier: 'sonnet',
+  };
+
+  it('starts with [HARNESS v1] header (ADR-002 format rule)', () => {
+    const output = formatRouteResponse(baseResponse);
+    expect(output.startsWith('[HARNESS v1]\n')).toBe(true);
+  });
+
+  it('includes [ROUTE] line with model, confidence, and basis', () => {
+    const output = formatRouteResponse(baseResponse);
+    expect(output).toContain('[ROUTE] model=sonnet confidence=0.92 basis=embedding');
+  });
+
+  it('maps tier names correctly in [ROUTE] line', () => {
+    const opusResponse: RouteResponse = { model: 'claude-opus-4-6', confidence: 0.8, reason: 'keyword:security', tier: 'opus' };
+    const output = formatRouteResponse(opusResponse);
+    expect(output).toContain('[ROUTE] model=opus confidence=0.8 basis=keyword:security');
+  });
+
+  it('includes [HISTORY] line when enrichment has history data', () => {
+    const enriched: RouteResponse = {
+      ...baseResponse,
+      enrichment: { similar: '5', succeeded: '4', avg_time: '2.1min' },
+    };
+    const output = formatRouteResponse(enriched);
+    expect(output).toContain('[HISTORY]');
+    expect(output).toContain('similar=5');
+    expect(output).toContain('succeeded=4');
+  });
+
+  it('omits [HISTORY] line when no enrichment', () => {
+    const output = formatRouteResponse(baseResponse);
+    expect(output).not.toContain('[HISTORY]');
+  });
+
+  it('stays under 200 tokens per hook (ADR-002 token ceiling)', () => {
+    const enriched: RouteResponse = {
+      ...baseResponse,
+      enrichment: {
+        similar: '5', succeeded: '4', avg_time: '2.1min',
+        last_failure: 'wrong_agent',
+        symbols: 'auth.ts: 47 exports, 12 consumed by middleware.ts',
+        deps: 'auth.ts → jwt-utils.ts (import), → user-model.ts (type)',
+      },
+    };
+    const output = formatRouteResponse(enriched);
+    const tokens = estimateTokens(output);
+    expect(tokens).toBeLessThanOrEqual(200);
+  });
+
+  it('has one [TAG] per line format', () => {
+    const output = formatRouteResponse(baseResponse);
+    const lines = output.split('\n').filter(l => l.length > 0);
+    // First line is header, rest are [TAG] lines
+    expect(lines[0]).toBe('[HARNESS v1]');
+    for (let i = 1; i < lines.length; i++) {
+      expect(lines[i]).toMatch(/^\[.+\]/);
+    }
+  });
+
+  it('truncates output if it would exceed 200 tokens', () => {
+    const bigEnrichment: Record<string, string> = {};
+    for (let i = 0; i < 50; i++) {
+      bigEnrichment[`key${i}`] = 'x'.repeat(20);
+    }
+    const response: RouteResponse = { ...baseResponse, enrichment: bigEnrichment };
+    const output = formatRouteResponse(response);
+    expect(estimateTokens(output)).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('formatLearnResponse', () => {
+  const baseResponse: LearnResponse = {
+    trajectoryId: 42,
+    quality: 0.85,
+    divergence: false,
+  };
+
+  it('starts with [HARNESS v1] header', () => {
+    const output = formatLearnResponse(baseResponse);
+    expect(output.startsWith('[HARNESS v1]\n')).toBe(true);
+  });
+
+  it('includes [LEARN] line with trajectory ID and quality', () => {
+    const output = formatLearnResponse(baseResponse);
+    expect(output).toContain('[LEARN] trajectory=42 quality=0.85');
+  });
+
+  it('includes divergence flag when diverged', () => {
+    const diverged: LearnResponse = { ...baseResponse, divergence: true };
+    const output = formatLearnResponse(diverged);
+    expect(output).toContain('diverged=true');
+  });
+
+  it('stays under 50 tokens (ADR-002 post-task budget)', () => {
+    const output = formatLearnResponse(baseResponse);
+    expect(estimateTokens(output)).toBeLessThanOrEqual(50);
+  });
+});
