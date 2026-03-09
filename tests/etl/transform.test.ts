@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { transformTrajectories, labelAgentType } from '../../src/etl/transform.js';
 import type { ExtractedTrajectory } from '../../src/etl/extract.js';
-import { COLD_START_DISCOUNT } from '../../src/learning/cold-start.js';
 
 /**
  * Tests for ETL Transform (ADR-008 Part 6).
@@ -100,7 +99,7 @@ describe('ETL Transform (ADR-008 Part 6)', () => {
   });
 
   describe('confidence discount', () => {
-    it('applies 0.7× discount to trajectory quality', () => {
+    it('passes quality through without discount (discount applied by ColdStartSeeder)', () => {
       const input: ExtractedTrajectory[] = [{
         sessionId: 1,
         sessionName: 'S1',
@@ -112,16 +111,17 @@ describe('ETL Transform (ADR-008 Part 6)', () => {
           linesRead: 400,
           findingCount: 2,
           weightedSeverity: 7,
+          categories: ['SECURITY'],
         }],
         quality: 0.8,
       }];
 
       const result = transformTrajectories(input);
 
-      expect(result[0].quality).toBeCloseTo(0.8 * COLD_START_DISCOUNT, 3);
+      expect(result[0].quality).toBeCloseTo(0.8, 3);
     });
 
-    it('clamps discounted quality to [0, 1]', () => {
+    it('clamps quality to [0, 1]', () => {
       const input: ExtractedTrajectory[] = [{
         sessionId: 1,
         sessionName: 'S1',
@@ -129,6 +129,7 @@ describe('ETL Transform (ADR-008 Part 6)', () => {
         steps: [{
           filePath: 'a.ts', fileSize: 100, depth: 'DEEP',
           linesRead: 100, findingCount: 1, weightedSeverity: 4,
+          categories: [],
         }],
         quality: 1.0,
       }];
@@ -147,8 +148,8 @@ describe('ETL Transform (ADR-008 Part 6)', () => {
         sessionName: 'S1',
         taskDescription: 'Review code',
         steps: [
-          { filePath: 'a.ts', fileSize: 100, depth: 'DEEP', linesRead: 100, findingCount: 3, weightedSeverity: 10 },
-          { filePath: 'b.ts', fileSize: 50, depth: 'SURFACE', linesRead: 20, findingCount: 0, weightedSeverity: 0 },
+          { filePath: 'a.ts', fileSize: 100, depth: 'DEEP', linesRead: 100, findingCount: 3, weightedSeverity: 10, categories: [] },
+          { filePath: 'b.ts', fileSize: 50, depth: 'SURFACE', linesRead: 20, findingCount: 0, weightedSeverity: 0, categories: [] },
         ],
         quality: 0.6,
       }];
@@ -166,7 +167,7 @@ describe('ETL Transform (ADR-008 Part 6)', () => {
         taskDescription: 'Deep analysis',
         steps: [{
           filePath: 'x.ts', fileSize: 200, depth: 'DEEP',
-          linesRead: 150, findingCount: 1, weightedSeverity: 4,
+          linesRead: 150, findingCount: 1, weightedSeverity: 4, categories: [],
         }],
         quality: 0.5,
       }];

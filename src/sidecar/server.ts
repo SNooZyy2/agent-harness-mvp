@@ -1,5 +1,6 @@
 import * as http from 'node:http';
 import * as fs from 'node:fs';
+import Database from 'better-sqlite3';
 import { type HarnessConfig, type HealthStatus, type RouteRequest, type LearnRequest, type SidecarState } from '../shared/types.js';
 import { loadConfig } from '../shared/config.js';
 import { openHarnessDb } from '../shared/db.js';
@@ -8,6 +9,13 @@ import { HarnessRouter } from '../routing/router.js';
 import { TrajectoryRecorder } from '../learning/trajectory.js';
 import { formatRouteResponse, formatLearnResponse } from '../hooks/dense-formatter.js';
 import { TokenBudget, type BudgetSlot } from '../budget/token-ceiling.js';
+import { CircuitBreaker } from '../resilience/circuit-breaker.js';
+import { HealthManager } from '../resilience/health-manager.js';
+import { RoutingPriorUpdater } from '../routing/routing-priors.js';
+import { ColdStartSeeder } from '../learning/cold-start.js';
+import { extractTrajectories } from '../etl/extract.js';
+import { transformTrajectories } from '../etl/transform.js';
+import { EtlLoader } from '../etl/load.js';
 
 export class SidecarServer {
   private server: http.Server | null = null;
@@ -20,6 +28,10 @@ export class SidecarServer {
   private harnessDb: ReturnType<typeof openHarnessDb> | null = null;
   private router: HarnessRouter | null = null;
   private recorder: TrajectoryRecorder | null = null;
+  private readonly routerBreaker = new CircuitBreaker('router');
+  private readonly recorderBreaker = new CircuitBreaker('recorder');
+  private readonly healthManager = new HealthManager();
+  private priorUpdater: RoutingPriorUpdater | null = null;
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
     this.config = loadConfig(configOverrides);
@@ -46,12 +58,26 @@ export class SidecarServer {
     // Initialize native accelerator
     await this.accelerator.initialize();
 
+    // Initialize resilience (ADR-007)
+    this.healthManager.registerComponent('router');
+    this.healthManager.registerComponent('sona');
+    this.healthManager.onLevelChange((from, to, reason) => {
+      process.stderr.write(JSON.stringify({ event: 'degradation_change', from, to, reason, timestamp: new Date().toISOString() }) + '\n');
+    });
+
     // Initialize router (wraps @ruvector/router if available, else keyword fallback)
     this.router = new HarnessRouter(this.accelerator, this.harnessDb);
     await this.router.initialize();
+    this.healthManager.reportHealthy('router');
 
     // Initialize trajectory recorder
     this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb);
+
+    // Initialize prior updater (ADR-004 Part 9)
+    this.priorUpdater = new RoutingPriorUpdater(this.harnessDb);
+
+    // ETL bootstrap: seed SONA from research.db on startup (ADR-008 Part 7)
+    this.bootstrapEtl();
 
     // Start HTTP server
     this.server = http.createServer((req, res) => this.handleRequest(req, res));
@@ -103,6 +129,45 @@ export class SidecarServer {
     this._state = 'sleeping';
     // In a full implementation: flush HNSW snapshot, release ONNX memory, close HTTP
     // For now, just update state — auto-sleep is tracked but doesn't shut down the server
+  }
+
+  /**
+   * Bootstrap ETL pipeline on startup (ADR-008 Part 7).
+   * Seeds SONA from research.db if available and no trajectories exist yet.
+   * Fail-open: errors are logged to stderr but do not block startup.
+   */
+  private bootstrapEtl(): void {
+    if (!this.config.researchDbPath || !this.harnessDb) return;
+    try {
+      if (!fs.existsSync(this.config.researchDbPath)) return;
+
+      const researchDb = new Database(this.config.researchDbPath, { readonly: true });
+      try {
+        const extracted = extractTrajectories(researchDb);
+        if (extracted.length === 0) return;
+
+        const transformed = transformTrajectories(extracted);
+        const seeder = new ColdStartSeeder(this.accelerator, this.harnessDb);
+        const loader = new EtlLoader({ seeder });
+        const result = loader.load(transformed);
+
+        if (result.seededCount > 0) {
+          process.stderr.write(JSON.stringify({
+            event: 'etl_bootstrap',
+            seeded: result.seededCount,
+            patterns: result.patternsExtracted,
+            durationMs: Math.round(result.durationMs),
+          }) + '\n');
+        }
+      } finally {
+        researchDb.close();
+      }
+    } catch (e) {
+      process.stderr.write(JSON.stringify({
+        event: 'etl_bootstrap_error',
+        error: (e as Error).message,
+      }) + '\n');
+    }
   }
 
   private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -180,7 +245,24 @@ export class SidecarServer {
       return;
     }
 
-    const routeResult = this.router.route(request);
+    // Circuit breaker check (ADR-007)
+    if (!this.routerBreaker.allowRequest()) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'router_circuit_open' }));
+      return;
+    }
+
+    let routeResult;
+    try {
+      routeResult = this.router.route(request);
+      this.routerBreaker.recordSuccess();
+    } catch (e) {
+      this.routerBreaker.recordFailure();
+      this.healthManager.reportFailed('router');
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: 'route_failed', detail: (e as Error).message }));
+      return;
+    }
 
     // Assemble enrichment via TokenBudget (ADR-004 §004.3)
     const budget = new TokenBudget();
@@ -230,7 +312,35 @@ export class SidecarServer {
       return;
     }
 
-    const response = this.recorder.record(request);
+    // Circuit breaker check (ADR-007)
+    if (!this.recorderBreaker.allowRequest()) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'recorder_circuit_open' }));
+      return;
+    }
+
+    let response;
+    try {
+      response = this.recorder.record(request);
+      this.recorderBreaker.recordSuccess();
+    } catch (e) {
+      this.recorderBreaker.recordFailure();
+      this.healthManager.reportFailed('sona');
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: 'learn_failed', detail: (e as Error).message }));
+      return;
+    }
+
+    // Trigger prior update after divergence (ADR-004 Part 9)
+    if (response.divergence && this.priorUpdater && this.router) {
+      try {
+        const adjustments = this.priorUpdater.computeAdjustments();
+        if (adjustments.length > 0) {
+          this.router.applyPriorAdjustments(adjustments);
+        }
+      } catch { /* fail-open: prior update failure is non-fatal */ }
+    }
+
     if (acceptsText) {
       res.setHeader('Content-Type', 'text/plain');
       res.writeHead(200);
@@ -297,6 +407,7 @@ function normalizeLearnRequest(parsed: Record<string, unknown>): LearnRequest {
       outcome: (toolResult?.outcome as LearnRequest['outcome']) ?? 'success',
       sessionId: (parsed.sessionId as number) ?? 0,
       recommendedModel: parsed.recommendedModel as string | undefined,
+      taskCategory: parsed.taskCategory as string | undefined,
       findingsCount: toolResult?.findingsCount as number | undefined,
       linesAnalyzed: toolResult?.linesAnalyzed as number | undefined,
       totalLines: toolResult?.totalLines as number | undefined,

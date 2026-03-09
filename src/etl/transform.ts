@@ -1,5 +1,4 @@
 import type { ExtractedTrajectory, ExtractedStep } from './extract.js';
-import { COLD_START_DISCOUNT } from '../learning/cold-start.js';
 
 /**
  * ETL Transform (ADR-008 Part 6).
@@ -74,10 +73,7 @@ export function transformTrajectories(
 ): TransformedTrajectory[] {
   return trajectories.map(traj => {
     const transformedSteps: TransformedStep[] = traj.steps.map(step => {
-      // Infer categories and max severity from the step's finding data
-      // Note: the extract step doesn't carry per-finding detail,
-      // so we infer from weightedSeverity and findingCount
-      const { categories, maxSeverity } = inferFindingMetadata(step);
+      const maxSeverity = inferMaxSeverity(step);
 
       return {
         ...step,
@@ -85,51 +81,36 @@ export function transformTrajectories(
           findingCount: step.findingCount,
           weightedSeverity: step.weightedSeverity,
           depth: step.depth,
-          categories,
+          categories: step.categories,
           maxSeverity,
         }),
-        categories,
+        categories: step.categories,
         maxSeverity,
       };
     });
 
-    const discountedQuality = Math.max(0, Math.min(1, traj.quality * COLD_START_DISCOUNT));
+    // Quality passes through — discount is applied once by ColdStartSeeder.seed()
+    const quality = traj.quality;
 
     return {
       sessionId: traj.sessionId,
       sessionName: traj.sessionName,
       taskDescription: traj.taskDescription,
       steps: transformedSteps,
-      quality: discountedQuality,
+      quality,
     };
   });
 }
 
 /**
- * Infer finding metadata from step-level aggregates.
- * The extract phase provides findingCount and weightedSeverity but not
- * individual finding categories. We infer what we can:
- * - maxSeverity from weightedSeverity / findingCount ratio
- * - categories are empty (not available from extract-level data)
- *
- * When the ETL runs against real research.db with per-finding data,
- * the extractEnhanced() variant will provide actual categories.
+ * Infer max severity from step-level weighted severity aggregate.
  */
-function inferFindingMetadata(step: ExtractedStep): {
-  categories: string[];
-  maxSeverity: string | null;
-} {
-  if (step.findingCount === 0) {
-    return { categories: [], maxSeverity: null };
-  }
+function inferMaxSeverity(step: ExtractedStep): string | null {
+  if (step.findingCount === 0) return null;
 
-  // Infer max severity from weighted severity ratio
   const avgWeight = step.weightedSeverity / step.findingCount;
-  let maxSeverity: string;
-  if (avgWeight >= 3.5) maxSeverity = 'CRITICAL';
-  else if (avgWeight >= 2.5) maxSeverity = 'HIGH';
-  else if (avgWeight >= 1.5) maxSeverity = 'MEDIUM';
-  else maxSeverity = 'LOW';
-
-  return { categories: [], maxSeverity };
+  if (avgWeight >= 3.5) return 'CRITICAL';
+  if (avgWeight >= 2.5) return 'HIGH';
+  if (avgWeight >= 1.5) return 'MEDIUM';
+  return 'LOW';
 }

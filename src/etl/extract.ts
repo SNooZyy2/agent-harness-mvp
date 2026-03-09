@@ -17,6 +17,7 @@ export interface ExtractedStep {
   readonly linesRead: number;
   readonly findingCount: number;
   readonly weightedSeverity: number;
+  readonly categories: ReadonlyArray<string>;
 }
 
 export interface ExtractedTrajectory {
@@ -54,7 +55,8 @@ export function extractTrajectories(db: Database.Database): ExtractedTrajectory[
         WHEN fi.severity = 'MEDIUM' THEN 2
         WHEN fi.severity IS NOT NULL THEN 1
         ELSE 0
-      END), 0) as weighted_severity
+      END), 0) as weighted_severity,
+      GROUP_CONCAT(DISTINCT fi.category) as categories
     FROM file_reads fr
     JOIN files f ON fr.file_id = f.id
     LEFT JOIN findings fi ON fi.file_id = fr.file_id AND fi.session_id = fr.session_id
@@ -72,6 +74,7 @@ export function extractTrajectories(db: Database.Database): ExtractedTrajectory[
       lines_read: number | null;
       finding_count: number;
       weighted_severity: number | null;
+      categories: string | null;
     }>;
 
     if (rows.length === 0) continue;
@@ -83,6 +86,7 @@ export function extractTrajectories(db: Database.Database): ExtractedTrajectory[
       linesRead: r.lines_read ?? 0,
       findingCount: r.finding_count,
       weightedSeverity: r.weighted_severity ?? 0,
+      categories: r.categories ? r.categories.split(',') : [],
     }));
 
     // Quality = sum(weighted_severity) / file_count / 4.0, clamped to [0, 1]

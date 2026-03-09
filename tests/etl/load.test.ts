@@ -24,7 +24,7 @@ function makeTrajectory(overrides: Partial<TransformedTrajectory> = {}): Transfo
     sessionName: 'test-session',
     taskDescription: 'analyze authentication system',
     steps: [makeStep()],
-    quality: 0.56, // already discounted by transform (0.8 * 0.7)
+    quality: 0.56,
     ...overrides,
   };
 }
@@ -87,8 +87,7 @@ describe('EtlLoader', () => {
     expect(result.skipped).toBe(true);
   });
 
-  it('passes quality through without re-applying discount', () => {
-    // Transform already applied 0.7× discount, loader must NOT double-discount
+  it('passes quality through to seeder (seeder applies 0.7× discount)', () => {
     const traj = makeTrajectory({ quality: 0.42 });
 
     loader.load([traj]);

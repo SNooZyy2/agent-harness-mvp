@@ -40,97 +40,111 @@ export class RoutingPriorUpdater {
 
   /**
    * Get divergence stats for a specific task category.
+   * Returns null on missing category or DB error (fail-open per ADR-007 F20).
    */
   getCategoryStats(category: string): CategoryStats | null {
-    const row = this.harnessDb.db.prepare(`
-      SELECT
-        task_category,
-        COUNT(*) as total,
-        COUNT(*) FILTER (WHERE recommended_model = actual_model AND outcome = 'success') as router_wins,
-        COUNT(*) FILTER (WHERE recommended_model != actual_model AND outcome = 'success') as claude_wins,
-        AVG(CASE WHEN recommended_model = actual_model THEN quality ELSE NULL END) as avg_router_quality,
-        AVG(CASE WHEN recommended_model != actual_model THEN quality ELSE NULL END) as avg_claude_quality
-      FROM routing_divergences
-      WHERE task_category = ?
-      GROUP BY task_category
-    `).get(category) as {
-      task_category: string;
-      total: number;
-      router_wins: number;
-      claude_wins: number;
-      avg_router_quality: number | null;
-      avg_claude_quality: number | null;
-    } | undefined;
+    try {
+      const row = this.harnessDb.db.prepare(`
+        SELECT
+          task_category,
+          COUNT(*) as total,
+          COUNT(*) FILTER (WHERE recommended_model = actual_model AND outcome = 'success') as router_wins,
+          COUNT(*) FILTER (WHERE recommended_model != actual_model AND outcome = 'success') as claude_wins,
+          AVG(CASE WHEN recommended_model = actual_model THEN quality ELSE NULL END) as avg_router_quality,
+          AVG(CASE WHEN recommended_model != actual_model THEN quality ELSE NULL END) as avg_claude_quality
+        FROM routing_divergences
+        WHERE task_category = ?
+        GROUP BY task_category
+      `).get(category) as {
+        task_category: string;
+        total: number;
+        router_wins: number;
+        claude_wins: number;
+        avg_router_quality: number | null;
+        avg_claude_quality: number | null;
+      } | undefined;
 
-    if (!row) return null;
+      if (!row) return null;
 
-    return {
-      category: row.task_category,
-      totalObservations: row.total,
-      routerWins: row.router_wins,
-      claudeWins: row.claude_wins,
-      avgRouterQuality: row.avg_router_quality ?? 0,
-      avgClaudeQuality: row.avg_claude_quality ?? 0,
-    };
+      return {
+        category: row.task_category,
+        totalObservations: row.total,
+        routerWins: row.router_wins,
+        claudeWins: row.claude_wins,
+        avgRouterQuality: row.avg_router_quality ?? 0,
+        avgClaudeQuality: row.avg_claude_quality ?? 0,
+      };
+    } catch {
+      return null;
+    }
   }
 
   /**
    * Compute prior adjustments for all categories with sufficient data.
    * Returns adjustments only where Claude's overrides are both frequent
-   * (>50%) and produce better quality outcomes.
+   * (>50%) and produce better quality outcomes (qualityDelta > 0).
+   * Returns empty array on DB error (fail-open per ADR-007 F20).
    */
   computeAdjustments(): PriorAdjustment[] {
-    const rows = this.harnessDb.db.prepare(`
-      SELECT
-        task_category,
-        COUNT(*) as total,
-        COUNT(*) FILTER (WHERE recommended_model = actual_model AND outcome = 'success') as router_wins,
-        COUNT(*) FILTER (WHERE recommended_model != actual_model AND outcome = 'success') as claude_wins,
-        AVG(CASE WHEN recommended_model = actual_model THEN quality ELSE NULL END) as avg_router_quality,
-        AVG(CASE WHEN recommended_model != actual_model THEN quality ELSE NULL END) as avg_claude_quality
-      FROM routing_divergences
-      WHERE task_category IS NOT NULL
-      GROUP BY task_category
-      HAVING COUNT(*) >= ?
-    `).all(MIN_OBSERVATIONS) as Array<{
-      task_category: string;
-      total: number;
-      router_wins: number;
-      claude_wins: number;
-      avg_router_quality: number | null;
-      avg_claude_quality: number | null;
-    }>;
-
-    const adjustments: PriorAdjustment[] = [];
-
-    for (const row of rows) {
-      const claudeWinRate = row.claude_wins / row.total;
-
-      if (claudeWinRate <= CLAUDE_WIN_THRESHOLD) continue;
-
-      // Find the most commonly used override model
-      const preferredModel = this.harnessDb.db.prepare(`
-        SELECT actual_model, COUNT(*) as cnt
+    try {
+      const rows = this.harnessDb.db.prepare(`
+        SELECT
+          task_category,
+          COUNT(*) as total,
+          COUNT(*) FILTER (WHERE recommended_model = actual_model AND outcome = 'success') as router_wins,
+          COUNT(*) FILTER (WHERE recommended_model != actual_model AND outcome = 'success') as claude_wins,
+          AVG(CASE WHEN recommended_model = actual_model THEN quality ELSE NULL END) as avg_router_quality,
+          AVG(CASE WHEN recommended_model != actual_model THEN quality ELSE NULL END) as avg_claude_quality
         FROM routing_divergences
-        WHERE task_category = ? AND recommended_model != actual_model AND outcome = 'success'
-        GROUP BY actual_model
-        ORDER BY cnt DESC
-        LIMIT 1
-      `).get(row.task_category) as { actual_model: string; cnt: number } | undefined;
+        WHERE task_category IS NOT NULL
+        GROUP BY task_category
+        HAVING COUNT(*) >= ?
+      `).all(MIN_OBSERVATIONS) as Array<{
+        task_category: string;
+        total: number;
+        router_wins: number;
+        claude_wins: number;
+        avg_router_quality: number | null;
+        avg_claude_quality: number | null;
+      }>;
 
-      if (!preferredModel) continue;
+      const adjustments: PriorAdjustment[] = [];
 
-      const avgRouterQuality = row.avg_router_quality ?? 0;
-      const avgClaudeQuality = row.avg_claude_quality ?? 0;
+      for (const row of rows) {
+        const claudeWinRate = row.claude_wins / row.total;
 
-      adjustments.push({
-        category: row.task_category,
-        suggestedModel: preferredModel.actual_model,
-        claudeWinRate,
-        qualityDelta: avgClaudeQuality - avgRouterQuality,
-      });
+        if (claudeWinRate <= CLAUDE_WIN_THRESHOLD) continue;
+
+        const avgRouterQuality = row.avg_router_quality ?? 0;
+        const avgClaudeQuality = row.avg_claude_quality ?? 0;
+        const qualityDelta = avgClaudeQuality - avgRouterQuality;
+
+        // Only adjust when Claude's overrides produce better quality
+        if (qualityDelta <= 0) continue;
+
+        // Find the most commonly used override model
+        const preferredModel = this.harnessDb.db.prepare(`
+          SELECT actual_model, COUNT(*) as cnt
+          FROM routing_divergences
+          WHERE task_category = ? AND recommended_model != actual_model AND outcome = 'success'
+          GROUP BY actual_model
+          ORDER BY cnt DESC
+          LIMIT 1
+        `).get(row.task_category) as { actual_model: string; cnt: number } | undefined;
+
+        if (!preferredModel) continue;
+
+        adjustments.push({
+          category: row.task_category,
+          suggestedModel: preferredModel.actual_model,
+          claudeWinRate,
+          qualityDelta,
+        });
+      }
+
+      return adjustments;
+    } catch {
+      return [];
     }
-
-    return adjustments;
   }
 }

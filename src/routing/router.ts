@@ -1,4 +1,5 @@
 import type { RouteRequest, RouteResponse, HarnessDb } from '../shared/types.js';
+import type { PriorAdjustment } from './routing-priors.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
 import { hashEmbed } from '../shared/hash-embed.js';
 
@@ -48,6 +49,7 @@ export class HarnessRouter {
   private vectorDb: VectorDbLike | null = null;
   private readonly accelerator: NativeAccelerator;
   private readonly harnessDb: HarnessDb;
+  private readonly categoryOverrides = new Map<string, string>();
   private totalRoutes = 0;
   private nativeRoutes = 0;
   private fallbackRoutes = 0;
@@ -108,6 +110,19 @@ export class HarnessRouter {
 
   route(request: RouteRequest): RouteResponse {
     this.totalRoutes++;
+
+    // Check category overrides from prior adjustments (ADR-004 Part 9)
+    if (request.agentType && this.categoryOverrides.has(request.agentType)) {
+      const overrideModel = this.categoryOverrides.get(request.agentType)!;
+      const tier = modelToTier(overrideModel);
+      this.nativeRoutes++;
+      return {
+        model: overrideModel,
+        confidence: 0.6,
+        reason: `prior-override:${request.agentType}`,
+        tier,
+      };
+    }
 
     // Try native HNSW routing first
     if (this.vectorDb) {
@@ -185,6 +200,19 @@ export class HarnessRouter {
     }
   }
 
+  /**
+   * Apply prior adjustments from RoutingPriorUpdater (ADR-004 Part 9).
+   * Stores category→model overrides used by route() to prefer Claude's chosen model
+   * when divergence data shows Claude outperforms the router for that category.
+   */
+  applyPriorAdjustments(adjustments: ReadonlyArray<PriorAdjustment>): void {
+    for (const adj of adjustments) {
+      if (adj.qualityDelta > 0) {
+        this.categoryOverrides.set(adj.category, adj.suggestedModel);
+      }
+    }
+  }
+
   getVectorCount(): number {
     return this.vectorDb?.count() ?? 0;
   }
@@ -212,5 +240,11 @@ function tierToModel(tier: 'haiku' | 'sonnet' | 'opus'): string {
     case 'haiku': return 'claude-haiku-4-5-20251001';
     case 'sonnet': return 'claude-sonnet-4-6';
   }
+}
+
+function modelToTier(model: string): 'haiku' | 'sonnet' | 'opus' {
+  if (model.includes('opus')) return 'opus';
+  if (model.includes('haiku')) return 'haiku';
+  return 'sonnet';
 }
 

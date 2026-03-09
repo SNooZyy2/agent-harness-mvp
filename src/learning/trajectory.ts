@@ -89,50 +89,58 @@ export class TrajectoryRecorder {
       setImmediate(() => { try { engine.tick(); } catch { /* non-fatal */ } });
     }
 
-    // Record to harness.db
-    const stmt = this.harnessDb.db.prepare(`
+    // Record to harness.db — atomic transaction for multi-table writes (ADR-001)
+    const trajectoryStmt = this.harnessDb.db.prepare(`
       INSERT INTO sona_trajectories (session_id, task_description, model, quality, outcome, duration_ms)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
-    const result = stmt.run(
-      request.sessionId ?? null,
-      request.taskDescription,
-      request.model,
-      quality,
-      request.outcome ?? 'success',
-      request.durationMs ?? null,
-    );
-    const trajectoryId = Number(result.lastInsertRowid);
+    const decisionStmt = this.harnessDb.db.prepare(`
+      INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, basis, diverged)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const divergenceStmt = this.harnessDb.db.prepare(`
+      INSERT INTO routing_divergences (session_id, task_category, recommended_model, actual_model, outcome, quality)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
 
-    // Record routing decision for divergence tracking (ADR-004)
-    if (request.recommendedModel) {
-      this.harnessDb.db.prepare(`
-        INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, basis, diverged)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        trajectoryId,
+    const recordAll = this.harnessDb.db.transaction(() => {
+      const result = trajectoryStmt.run(
         request.sessionId ?? null,
-        request.recommendedModel,
+        request.taskDescription,
         request.model,
-        request.routeConfidence ?? 0.5,
-        request.routeBasis ?? 'heuristic',
-        diverged ? 1 : 0,
+        quality,
+        request.outcome ?? 'success',
+        request.durationMs ?? null,
       );
+      const trajectoryId = Number(result.lastInsertRowid);
 
-      // Record divergence if applicable
-      if (diverged) {
-        this.harnessDb.db.prepare(`
-          INSERT INTO routing_divergences (session_id, recommended_model, actual_model, outcome, quality)
-          VALUES (?, ?, ?, ?, ?)
-        `).run(
+      if (request.recommendedModel) {
+        decisionStmt.run(
+          trajectoryId,
           request.sessionId ?? null,
           request.recommendedModel,
           request.model,
-          request.outcome ?? 'success',
-          quality,
+          request.routeConfidence ?? 0.5,
+          request.routeBasis ?? 'heuristic',
+          diverged ? 1 : 0,
         );
+
+        if (diverged) {
+          divergenceStmt.run(
+            request.sessionId ?? null,
+            request.taskCategory ?? null,
+            request.recommendedModel,
+            request.model,
+            request.outcome ?? 'success',
+            quality,
+          );
+        }
       }
-    }
+
+      return trajectoryId;
+    });
+
+    const trajectoryId = recordAll();
 
     return { trajectoryId, quality, divergence: diverged };
   }

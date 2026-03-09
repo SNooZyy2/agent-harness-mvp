@@ -54,6 +54,7 @@ export interface LearnRequest {
   readonly recommendedModel?: string;
   readonly routeConfidence?: number;
   readonly routeBasis?: string;
+  readonly taskCategory?: string;
   readonly findingsCount?: number;
   readonly linesAnalyzed?: number;
   readonly totalLines?: number;
