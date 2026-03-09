@@ -6,6 +6,7 @@ import { openHarnessDb } from '../shared/db.js';
 import { NativeAccelerator } from './native-accelerator.js';
 import { HarnessRouter } from '../routing/router.js';
 import { TrajectoryRecorder } from '../learning/trajectory.js';
+import { formatRouteResponse, formatLearnResponse } from '../hooks/dense-formatter.js';
 
 export class SidecarServer {
   private server: http.Server | null = null;
@@ -119,10 +120,12 @@ export class SidecarServer {
       return this.handleStats(res);
     }
     if (method === 'POST' && url.pathname === '/route') {
-      return this.handleBody(req, (body) => this.handleRoute(body, res));
+      const acceptsText = (req.headers.accept ?? '').includes('text/plain');
+      return this.handleBody(req, (body) => this.handleRoute(body, res, acceptsText));
     }
     if (method === 'POST' && url.pathname === '/learn') {
-      return this.handleBody(req, (body) => this.handleLearn(body, res));
+      const acceptsText = (req.headers.accept ?? '').includes('text/plain');
+      return this.handleBody(req, (body) => this.handleLearn(body, res, acceptsText));
     }
 
     res.writeHead(404);
@@ -158,7 +161,7 @@ export class SidecarServer {
     res.end(JSON.stringify(stats));
   }
 
-  private handleRoute(body: string, res: http.ServerResponse): void {
+  private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean): void {
     if (!this.router) {
       res.writeHead(503);
       res.end(JSON.stringify({ error: 'router_not_ready' }));
@@ -176,11 +179,17 @@ export class SidecarServer {
     }
 
     const response = this.router.route(request);
-    res.writeHead(200);
-    res.end(JSON.stringify(response));
+    if (acceptsText) {
+      res.setHeader('Content-Type', 'text/plain');
+      res.writeHead(200);
+      res.end(formatRouteResponse(response));
+    } else {
+      res.writeHead(200);
+      res.end(JSON.stringify(response));
+    }
   }
 
-  private handleLearn(body: string, res: http.ServerResponse): void {
+  private handleLearn(body: string, res: http.ServerResponse, acceptsText: boolean): void {
     if (!this.recorder) {
       res.writeHead(503);
       res.end(JSON.stringify({ error: 'recorder_not_ready' }));
@@ -199,8 +208,14 @@ export class SidecarServer {
     }
 
     const response = this.recorder.record(request);
-    res.writeHead(200);
-    res.end(JSON.stringify(response));
+    if (acceptsText) {
+      res.setHeader('Content-Type', 'text/plain');
+      res.writeHead(200);
+      res.end(formatLearnResponse(response));
+    } else {
+      res.writeHead(200);
+      res.end(JSON.stringify(response));
+    }
   }
 
   private handleBody(req: http.IncomingMessage, handler: (body: string) => void): void {
