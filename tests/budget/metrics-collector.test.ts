@@ -96,6 +96,27 @@ describe('MetricsCollector', () => {
     });
   });
 
+  describe('Session isolation', () => {
+    it('getTrajectories scopes to the requested sessionId', () => {
+      seedDecision(harnessDb, 1, 'success');
+      seedDecision(harnessDb, 1, 'success');
+      seedDecision(harnessDb, 2, 'failure');
+      seedDecision(harnessDb, 2, 'failure');
+      seedDecision(harnessDb, 2, 'failure');
+      // Seed enough for session 1 to have ≥5 decisions
+      for (let i = 0; i < 4; i++) seedDecision(harnessDb, 1, 'success');
+      for (let i = 0; i < 3; i++) seedDecision(harnessDb, 2, 'failure');
+
+      // Session 1: 6 success / 6 total = 1.0
+      const m1 = collector.computeAll(1);
+      expect(m1.routingAccuracy).toBeCloseTo(1.0, 2);
+
+      // Session 2: 0 success / 6 total = 0.0
+      const m2 = collector.computeAll(2);
+      expect(m2.routingAccuracy).toBeCloseTo(0.0, 2);
+    });
+  });
+
   describe('Metrics integrity', () => {
     it('never returns fabricated values — all null when no data', () => {
       const metrics = collector.computeAll(1);

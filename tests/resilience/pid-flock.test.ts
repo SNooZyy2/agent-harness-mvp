@@ -48,6 +48,22 @@ describe('PidFileManager', () => {
     expect(fs.existsSync(pidPath)).toBe(false);
   });
 
+  it('second manager cannot acquire when first holds the PID file', () => {
+    const pidPath = makePidPath();
+    const m1 = new PidFileManager(pidPath);
+    const m2 = new PidFileManager(pidPath);
+
+    const r1 = m1.acquire(7842);
+    expect(r1.acquired).toBe(true);
+
+    // Second manager sees the live process and cannot acquire
+    const r2 = m2.acquire(9999);
+    expect(r2.acquired).toBe(false);
+    expect(r2.existingPort).toBe(7842);
+
+    m1.release();
+  });
+
   it('getExistingPort returns port from PID file', () => {
     const pidPath = makePidPath();
     fs.writeFileSync(pidPath, JSON.stringify({ pid: process.pid, port: 9999 }));

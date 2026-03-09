@@ -54,12 +54,26 @@ describe('SessionIsolator', () => {
        VALUES (?, ?, ?, ?, ?)`
     ).run(1, 'test', 'sonnet', 'opus', 'success');
 
-    isolator.quarantine(1);
+    const result = isolator.quarantine(1);
+    expect(result.deletedDivergences).toBe(1);
 
     const remaining = harnessDb.db.prepare(
       'SELECT COUNT(*) as cnt FROM routing_divergences WHERE session_id = 1'
     ).get() as { cnt: number };
     expect(remaining.cnt).toBe(0);
+  });
+
+  it('quarantine separately counts deleted metrics', () => {
+    harnessDb.db.prepare(
+      'INSERT INTO harness_metrics (session_id, metric_name, metric_value) VALUES (?, ?, ?)'
+    ).run(1, 'overhead.tokens', 500);
+    harnessDb.db.prepare(
+      'INSERT INTO harness_metrics (session_id, metric_name, metric_value) VALUES (?, ?, ?)'
+    ).run(1, 'waste.misroutes', 3);
+
+    const result = isolator.quarantine(1);
+    expect(result.deletedMetrics).toBe(2);
+    expect(result.deletedDivergences).toBe(0);
   });
 
   it('quarantine returns zero when session has no data', () => {

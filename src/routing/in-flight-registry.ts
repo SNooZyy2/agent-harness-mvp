@@ -38,29 +38,43 @@ export class InFlightRegistry {
   }
 
   check(sessionId: number, fileId: number, depth: Depth): CheckResult {
-    // Check all depths for this session+file
+    // First check the exact depth requested
+    const exactKey = `${sessionId}:${fileId}:${depth}`;
+    const exactUnit = this.units.get(exactKey);
+    if (exactUnit) {
+      if (exactUnit.status === 'in-flight') {
+        return { action: 'queue', existingAgentId: exactUnit.agentId };
+      }
+      if (exactUnit.status === 'completed') {
+        return { action: 'skip' };
+      }
+      // failed — fall through to allow re-dispatch
+    }
+
+    // Check other depths for this session+file
     for (const d of ['SURFACE', 'DEEP'] as const) {
+      if (d === depth) continue; // already checked above
       const key = `${sessionId}:${fileId}:${d}`;
       const unit = this.units.get(key);
-      if (!unit) continue;
-
-      if (unit.status === 'failed') continue;
+      if (!unit || unit.status === 'failed') continue;
 
       if (unit.status === 'in-flight') {
         return { action: 'queue', existingAgentId: unit.agentId };
       }
 
-      // completed
+      // completed at other depth
       if (DEPTH_ORDER[d] >= DEPTH_ORDER[depth]) {
         return { action: 'skip' };
       }
     }
 
-    // Check if there's a completed SURFACE and we want DEEP
-    const surfaceKey = `${sessionId}:${fileId}:SURFACE`;
-    const surfaceUnit = this.units.get(surfaceKey);
-    if (depth === 'DEEP' && surfaceUnit?.status === 'completed') {
-      return { action: 'deepen' };
+    // Check if there's a completed SURFACE and we want DEEP → deepen
+    if (depth === 'DEEP') {
+      const surfaceKey = `${sessionId}:${fileId}:SURFACE`;
+      const surfaceUnit = this.units.get(surfaceKey);
+      if (surfaceUnit?.status === 'completed') {
+        return { action: 'deepen' };
+      }
     }
 
     return { action: 'dispatch' };

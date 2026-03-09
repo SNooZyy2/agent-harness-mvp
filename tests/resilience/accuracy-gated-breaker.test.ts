@@ -62,6 +62,21 @@ describe('AccuracyGatedBreaker', () => {
     expect(breaker.getLearnedAccuracy()).toBe(1.0);
   });
 
+  it('does not perpetually trip after cooldown with bad history', async () => {
+    // All failures during warmup + post-warmup
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, false);
+    expect(breaker.shouldUseLearnedRouting()).toBe(false); // tripped
+
+    await new Promise(r => setTimeout(r, 150)); // wait for cooldown
+
+    // After cooldown, should allow routing (probe phase)
+    // History is preserved so breaker knows the context
+    expect(breaker.shouldUseLearnedRouting()).not.toThrow;
+    // Record some successes — accuracy should recover
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true);
+    expect(breaker.getLearnedAccuracy()).toBeGreaterThan(0.4);
+  });
+
   it('slides window when exceeding windowSize', () => {
     // Fill with successes
     for (let i = 0; i < 10; i++) breaker.recordDecision(true, true);

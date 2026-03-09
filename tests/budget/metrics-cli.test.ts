@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { MetricsCli } from '../../src/budget/metrics-cli.js';
+import { MetricsCollector } from '../../src/budget/metrics-collector.js';
 import { openHarnessDb } from '../../src/shared/db.js';
 
 describe('MetricsCli', () => {
@@ -8,7 +9,7 @@ describe('MetricsCli', () => {
 
   beforeEach(() => {
     harnessDb = openHarnessDb(':memory:');
-    cli = new MetricsCli(harnessDb);
+    cli = new MetricsCli(new MetricsCollector(harnessDb));
   });
 
   afterEach(() => {

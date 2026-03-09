@@ -58,12 +58,12 @@ export class MetricsCollector {
     ).run(sessionId, name, value, metadata ? JSON.stringify(metadata) : null);
   }
 
-  private getTrajectories(_sessionId: number): Array<{ quality: number; outcome: string }> {
-    // Use all trajectories when sessionId matches, or all if session 0
+  private getTrajectories(sessionId: number): Array<{ quality: number; outcome: string }> {
     const rows = this.db.db.prepare(
       `SELECT quality, outcome FROM sona_trajectories
+       WHERE session_id = ?
        ORDER BY trajectory_id ASC`
-    ).all() as Array<{ quality: number; outcome: string }>;
+    ).all(sessionId) as Array<{ quality: number; outcome: string }>;
     return rows;
   }
 

@@ -25,19 +25,18 @@ export class DegradationLogger {
   }
 
   format(event: DegradationEvent): string {
-    return JSON.stringify({
-      ...event,
-      timestamp: new Date().toISOString(),
-    });
+    const logged = this.toLogged(event);
+    return JSON.stringify(logged);
   }
 
   log(event: DegradationEvent): void {
-    const logged: LoggedEvent = {
-      ...event,
-      timestamp: new Date().toISOString(),
-    };
+    const logged = this.toLogged(event);
     this.history.push(logged);
     this.output(JSON.stringify(logged));
+  }
+
+  private toLogged(event: DegradationEvent): LoggedEvent {
+    return { ...event, timestamp: new Date().toISOString() };
   }
 
   getHistory(): readonly LoggedEvent[] {

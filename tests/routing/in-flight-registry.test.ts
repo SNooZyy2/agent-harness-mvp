@@ -63,6 +63,21 @@ describe('InFlightRegistry', () => {
     });
   });
 
+  it('returns correct agentId when both SURFACE and DEEP are in-flight', () => {
+    registry.register(1, 100, 'SURFACE', 'agent-1');
+    registry.register(1, 100, 'DEEP', 'agent-2');
+
+    // Checking DEEP should return DEEP's agent, not SURFACE's
+    const deepCheck = registry.check(1, 100, 'DEEP');
+    expect(deepCheck.action).toBe('queue');
+    expect(deepCheck.existingAgentId).toBe('agent-2');
+
+    // Checking SURFACE should return SURFACE's agent
+    const surfaceCheck = registry.check(1, 100, 'SURFACE');
+    expect(surfaceCheck.action).toBe('queue');
+    expect(surfaceCheck.existingAgentId).toBe('agent-1');
+  });
+
   it('tracks in-flight count', () => {
     registry.register(1, 100, 'SURFACE', 'agent-1');
     registry.register(1, 200, 'DEEP', 'agent-2');

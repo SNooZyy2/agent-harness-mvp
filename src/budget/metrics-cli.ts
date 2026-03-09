@@ -1,4 +1,3 @@
-import type { HarnessDb } from '../shared/types.js';
 import { MetricsCollector, type AllMetrics } from './metrics-collector.js';
 
 /**
@@ -10,8 +9,8 @@ import { MetricsCollector, type AllMetrics } from './metrics-collector.js';
 export class MetricsCli {
   private readonly collector: MetricsCollector;
 
-  constructor(db: HarnessDb) {
-    this.collector = new MetricsCollector(db);
+  constructor(collector: MetricsCollector) {
+    this.collector = collector;
   }
 
   getSummary(sessionId: number): AllMetrics {

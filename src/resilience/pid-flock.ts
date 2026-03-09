@@ -24,15 +24,37 @@ export class PidFileManager {
   }
 
   acquire(port: number): AcquireResult {
-    const existing = this.readPidFile();
-    if (existing && isProcessAlive(existing.pid)) {
-      return { acquired: false, existingPort: existing.port };
+    let fd: number | undefined;
+    try {
+      // O_CREAT | O_EXCL: atomic create — fails if file already exists
+      fd = fs.openSync(this.pidPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY);
+      const content: PidFileContent = { pid: process.pid, port };
+      fs.writeSync(fd, JSON.stringify(content));
+      return { acquired: true };
+    } catch {
+      // File exists — check if the existing process is alive
+      if (fd !== undefined) fs.closeSync(fd);
+      const existing = this.readPidFile();
+      if (existing && isProcessAlive(existing.pid)) {
+        return { acquired: false, existingPort: existing.port };
+      }
+      // Stale PID file — remove and retry atomically
+      try { fs.unlinkSync(this.pidPath); } catch { /* already gone */ }
+      try {
+        fd = fs.openSync(this.pidPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY);
+        const content: PidFileContent = { pid: process.pid, port };
+        fs.writeSync(fd, JSON.stringify(content));
+        return { acquired: true };
+      } catch {
+        // Another process claimed it between our unlink and open
+        const other = this.readPidFile();
+        return { acquired: false, existingPort: other?.port };
+      }
+    } finally {
+      if (fd !== undefined) {
+        try { fs.closeSync(fd); } catch { /* already closed */ }
+      }
     }
-
-    // Stale or no PID file — claim it
-    const content: PidFileContent = { pid: process.pid, port };
-    fs.writeFileSync(this.pidPath, JSON.stringify(content));
-    return { acquired: true };
   }
 
   release(): void {

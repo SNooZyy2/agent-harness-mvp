@@ -3,6 +3,7 @@ import type { HarnessDb } from '../shared/types.js';
 interface QuarantineResult {
   readonly deletedTrajectories: number;
   readonly deletedDivergences: number;
+  readonly deletedMetrics: number;
 }
 
 /**
@@ -34,7 +35,8 @@ export class SessionIsolator {
 
       return {
         deletedTrajectories: trajResult.changes,
-        deletedDivergences: divResult.changes + metricResult.changes,
+        deletedDivergences: divResult.changes,
+        deletedMetrics: metricResult.changes,
       };
     });
 

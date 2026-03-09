@@ -18,11 +18,13 @@ const DEFAULT_RETENTION = 500;
 export class MemoryCeiling {
   private readonly db: HarnessDb;
   private readonly ceilingMb: number;
+  private readonly retention: number;
   private totalEvictions = 0;
 
-  constructor(db: HarnessDb, ceilingMb: number = DEFAULT_CEILING_MB) {
+  constructor(db: HarnessDb, ceilingMb: number = DEFAULT_CEILING_MB, retention: number = DEFAULT_RETENTION) {
     this.db = db;
     this.ceilingMb = ceilingMb;
+    this.retention = retention;
   }
 
   enforceIfNeeded(): EnforceResult {
@@ -32,7 +34,7 @@ export class MemoryCeiling {
       return { evicted: false, evictedCount: 0, rssMb };
     }
 
-    const evictedCount = this.evictOldTrajectories(DEFAULT_RETENTION);
+    const evictedCount = this.evictOldTrajectories(this.retention);
     return { evicted: evictedCount > 0, evictedCount, rssMb };
   }
 
