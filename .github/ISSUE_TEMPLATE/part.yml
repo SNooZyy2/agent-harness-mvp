@@ -1,0 +1,40 @@
+name: Implementation Part
+description: A work item from the ADR implementation plan
+labels: ["part"]
+body:
+  - type: input
+    id: part-id
+    attributes:
+      label: Part ID
+      placeholder: "001.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: adr
+    attributes:
+      label: ADR
+      options: ["001", "002", "003", "004", "005", "006", "007", "008"]
+    validations:
+      required: true
+  - type: input
+    id: est-loc
+    attributes:
+      label: Estimated LOC
+      placeholder: "100"
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What this Part implements
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Which Parts must be DONE first
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Tests and conditions for DONE

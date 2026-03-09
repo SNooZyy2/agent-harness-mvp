@@ -6,17 +6,25 @@ You are implementing the Agent Harness MVP, a sidecar process that makes Claude 
 
 For research ground truth (what's genuine vs facade in ruvnet), see `docs/ARCHITECTURE.md`.
 
-## Mandatory: Update PLAN.md After Every Work Unit
+## Progress Tracking (GitHub Issues)
 
-After completing any work item (a Part, exit criterion, or bugfix tied to an ADR):
+Progress is tracked via GitHub Issues and Milestones, not a local file.
 
-1. Open `/home/snoozyy/agent-harness-mvp/implementation/PLAN.md`
-2. Update the status of the completed item (`NOT_STARTED` → `IN_PROGRESS` → `DONE`)
-3. Add a one-line note with: what was done, which files were created/modified, and the date
-4. If an exit criterion was validated, mark it `PASSED` with the evidence (test name, metric value)
-5. If something was attempted and failed, mark it `BLOCKED` with the reason
+```bash
+# All open Phase 1 parts
+gh issue list --label phase-1
 
-**Never skip this step.** The plan doc is the single source of truth for implementation progress. If you can't update it, stop and say why.
+# Next milestone
+gh issue list --milestone "RP1: Route a task end-to-end"
+
+# Blocked items
+gh issue list --label blocked
+
+# Critical path
+gh issue view 54
+```
+
+After completing any work item, close its GitHub Issue with a comment noting: what was done, which files were created/modified, and test evidence.
 
 ## ADRs Are the Spec — Read Before You Code
 
@@ -65,8 +73,9 @@ scripts/
 docs/
   adrs-final/        # ADR specs (single-agent-first, ADR-009 deferred)
   ARCHITECTURE.md    # Research ground truth, tier tables, anti-patterns
-implementation/
-  PLAN.md            # Part-level progress tracker (until GitHub Issues replace it)
+.github/
+  workflows/ci.yml   # CI pipeline
+  ISSUE_TEMPLATE/    # Part and decision issue templates
 ```
 
 **Rules:**
@@ -168,7 +177,7 @@ ADR-009 scope. Blocked until Phase 3 exit criteria met.
 Before writing code for any Part:
 
 - [ ] Read the ADR section that defines this Part
-- [ ] Check PLAN.md — is the Part's dependency already DONE?
+- [ ] Check GitHub Issues — is the Part's dependency already closed?
 - [ ] Query research.db if the Part overlaps with ruvnet components
 - [ ] **Extract test specs from the ADR Part** (see below)
 - [ ] Write the failing test first
@@ -193,7 +202,7 @@ A Part is DONE when:
 2. **Integration test proves wiring** — at least one test crosses module boundaries if the Part references another ADR
 3. Build succeeds (`npm run build`)
 4. The Part's exit criteria from the ADR are met (with evidence — test name + measured value)
-5. PLAN.md is updated with status, files, and date
+5. GitHub Issue is closed with a comment noting files and evidence
 6. No lint errors (`npm run lint`)
 7. **Test count is proportional to Part complexity** — a Part with 5 behavior statements and 3 thresholds should have ≥8 tests, not 1
 
