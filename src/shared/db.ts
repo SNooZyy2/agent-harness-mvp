@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS sona_trajectories (
   model TEXT NOT NULL,
   quality REAL NOT NULL CHECK(quality >= 0.0 AND quality <= 1.0),
   outcome TEXT NOT NULL DEFAULT 'success',
+  source TEXT NOT NULL DEFAULT 'live',
   duration_ms INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
