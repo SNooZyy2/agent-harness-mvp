@@ -26,6 +26,31 @@ gh issue view 54
 
 After completing any work item, close its GitHub Issue with a comment noting: what was done, which files were created/modified, and test evidence.
 
+## Workflow: Branches and PRs
+
+**All work happens on feature branches. Main is protected — code reaches main only through PRs.**
+
+- Branch per RP milestone: `rp3/cold-start-and-replay` (groups related Parts)
+- Branch per Part only if independent: `part/003.5-cold-start-seeding`
+- One commit per Part, referencing the issue number
+- Open PR when the RP milestone's issues are all closed (or when a cross-cutting change needs review)
+- See `docs/REVIEW-PLAN.md` for PR template and full workflow details
+
+## Review Gates (MANDATORY)
+
+Reviews happen at risk boundaries, not on a schedule. Full plan: `docs/REVIEW-PLAN.md`.
+
+**Gate 1 — RP Milestone Review:** After closing all issues in a Review Point, run a structured review before merging the RP branch to main. Four parallel Opus agents review each ADR module against the spec. The PR cannot merge until all modules pass.
+
+**Gate 2 — Phase Exit Review:** Before starting the next Phase, review the entire phase for architecture soundness, security, performance, and technical debt. Evidence of exit criteria must be documented in `docs/reviews/phase-{N}-exit.md`.
+
+**Gate 3 — Cross-Cutting Change Review:** Any Part that modifies `shared/types.ts`, DB schema, HTTP contracts, or shell scripts requires a self-review checklist in the commit message confirming no breakage to existing consumers.
+
+**IMPORTANT: When the last issue in an RP milestone is closed, STOP implementation and trigger a review.** Do not start the next RP's Parts until the review passes and the PR is merged to main. Check milestone status:
+```bash
+gh api repos/:owner/:repo/milestones --jq '.[] | select(.open_issues == 0 and .state == "open") | "REVIEW GATE: \(.title) — all issues closed, review required before proceeding"'
+```
+
 ## ADRs Are the Spec — Read Before You Code
 
 | ADR | File | What It Specifies |
@@ -98,6 +123,7 @@ docs/
 3. Test behavior, not implementation — tests should survive refactors
 4. Integration tests use real SQLite (in-memory `:memory:` for speed)
 5. Every module must have ≥1 integration test that proves cross-module wiring
+6. Integration tests go in `tests/integration/` — see `sidecar-roundtrip.test.ts` for the pattern (real HTTP server, real DB, verify cross-module writes)
 
 ```bash
 npm test                    # All tests
@@ -206,6 +232,7 @@ A Part is DONE when:
 6. No lint errors (`npm run lint`)
 7. **Test count is proportional to Part complexity** — a Part with 5 behavior statements and 3 thresholds should have ≥8 tests, not 1
 8. **Changes are committed before moving to the next Part** — commit the related files with a message referencing the issue number (e.g., `feat(hooks): implement pre-task hook — closes #10`). Never batch multiple Parts into a single uncommitted blob. Each Part = at least one commit.
+9. **Commits go to the RP feature branch, not main** — work on `rp{N}/description` branches. Main is updated only through reviewed PRs (see Review Gates above).
 
 ## What NOT To Do
 
