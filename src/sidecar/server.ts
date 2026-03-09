@@ -1,0 +1,217 @@
+import * as http from 'node:http';
+import * as fs from 'node:fs';
+import { type HarnessConfig, type HealthStatus, type RouteRequest, type RouteResponse, type LearnRequest, type LearnResponse, type SidecarState, DegradationLevel } from '../shared/types.js';
+import { loadConfig } from '../shared/config.js';
+import { openHarnessDb, type HarnessDb } from '../shared/db.js';
+import { NativeAccelerator } from './native-accelerator.js';
+import { HarnessRouter } from '../routing/router.js';
+import { TrajectoryRecorder } from '../learning/trajectory.js';
+
+export class SidecarServer {
+  private server: http.Server | null = null;
+  private _state: SidecarState = 'starting';
+  private readonly startTime = Date.now();
+  private lastActivityMs = Date.now();
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  readonly config: HarnessConfig;
+  readonly accelerator: NativeAccelerator;
+  private harnessDb: ReturnType<typeof openHarnessDb> | null = null;
+  private router: HarnessRouter | null = null;
+  private recorder: TrajectoryRecorder | null = null;
+
+  constructor(configOverrides?: Partial<HarnessConfig>) {
+    this.config = loadConfig(configOverrides);
+    this.accelerator = new NativeAccelerator();
+  }
+
+  get state(): SidecarState { return this._state; }
+  get db(): ReturnType<typeof openHarnessDb> | null { return this.harnessDb; }
+
+  async start(): Promise<void> {
+    // Check PID file — fail if another instance is running
+    if (fs.existsSync(this.config.pidFilePath)) {
+      const existingPid = parseInt(fs.readFileSync(this.config.pidFilePath, 'utf-8').trim(), 10);
+      if (isProcessAlive(existingPid)) {
+        throw new Error(`Sidecar already running at PID ${existingPid}`);
+      }
+      // Stale PID file — clean up
+      fs.unlinkSync(this.config.pidFilePath);
+    }
+
+    // Open harness.db
+    this.harnessDb = openHarnessDb(this.config.dbPath);
+
+    // Initialize native accelerator
+    await this.accelerator.initialize();
+
+    // Initialize router (wraps @ruvector/router if available, else keyword fallback)
+    this.router = new HarnessRouter(this.accelerator, this.harnessDb);
+    await this.router.initialize();
+
+    // Initialize trajectory recorder
+    this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb);
+
+    // Start HTTP server
+    this.server = http.createServer((req, res) => this.handleRequest(req, res));
+    await new Promise<void>((resolve, reject) => {
+      this.server!.listen(this.config.port, this.config.host, () => resolve());
+      this.server!.on('error', reject);
+    });
+
+    // Write PID file
+    fs.writeFileSync(this.config.pidFilePath, String(process.pid));
+
+    this._state = 'running';
+    this.resetIdleTimer();
+  }
+
+  async stop(): Promise<void> {
+    this._state = 'stopping';
+
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+
+    if (this.harnessDb) {
+      this.harnessDb.close();
+      this.harnessDb = null;
+    }
+
+    // Remove PID file
+    try { fs.unlinkSync(this.config.pidFilePath); } catch { /* already gone */ }
+  }
+
+  private resetIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.lastActivityMs = Date.now();
+    this.idleTimer = setTimeout(() => this.sleep(), this.config.idleTimeoutMs);
+  }
+
+  private sleep(): void {
+    this._state = 'sleeping';
+    // In a full implementation: flush HNSW snapshot, release ONNX memory, close HTTP
+    // For now, just update state — auto-sleep is tracked but doesn't shut down the server
+  }
+
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    this.resetIdleTimer();
+
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const method = req.method?.toUpperCase() ?? 'GET';
+
+    // CORS + simple routing
+    res.setHeader('Content-Type', 'application/json');
+
+    if (method === 'GET' && url.pathname === '/health') {
+      return this.handleHealth(res);
+    }
+    if (method === 'GET' && url.pathname === '/stats') {
+      return this.handleStats(res);
+    }
+    if (method === 'POST' && url.pathname === '/route') {
+      return this.handleBody(req, (body) => this.handleRoute(body, res));
+    }
+    if (method === 'POST' && url.pathname === '/learn') {
+      return this.handleBody(req, (body) => this.handleLearn(body, res));
+    }
+
+    res.writeHead(404);
+    res.end(JSON.stringify({ error: 'not_found' }));
+  }
+
+  private handleHealth(res: http.ServerResponse): void {
+    const memUsage = process.memoryUsage();
+    const status: HealthStatus = {
+      state: this._state,
+      level: this.accelerator.level,
+      uptime: Math.floor((Date.now() - this.startTime) / 1000),
+      memoryMb: Math.round(memUsage.heapUsed / 1024 / 1024),
+      nativeModules: this.accelerator.getNativeModules() as string[],
+      missingModules: this.accelerator.getMissingModules() as string[],
+    };
+    res.writeHead(200);
+    res.end(JSON.stringify(status));
+  }
+
+  private handleStats(res: http.ServerResponse): void {
+    if (!this.harnessDb) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'db_not_ready' }));
+      return;
+    }
+    const stats = {
+      trajectoryCount: this.harnessDb.getTrajectoryCount(),
+      patternCount: this.harnessDb.getPatternCount(),
+      routerStats: this.router?.getStats() ?? null,
+    };
+    res.writeHead(200);
+    res.end(JSON.stringify(stats));
+  }
+
+  private handleRoute(body: string, res: http.ServerResponse): void {
+    if (!this.router) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'router_not_ready' }));
+      return;
+    }
+
+    let request: RouteRequest;
+    try {
+      request = JSON.parse(body) as RouteRequest;
+      if (!request.taskDescription) throw new Error('taskDescription required');
+    } catch (e) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_request', detail: (e as Error).message }));
+      return;
+    }
+
+    const response = this.router.route(request);
+    res.writeHead(200);
+    res.end(JSON.stringify(response));
+  }
+
+  private handleLearn(body: string, res: http.ServerResponse): void {
+    if (!this.recorder) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'recorder_not_ready' }));
+      return;
+    }
+
+    let request: LearnRequest;
+    try {
+      request = JSON.parse(body) as LearnRequest;
+      if (!request.taskDescription) throw new Error('taskDescription required');
+      if (!request.model) throw new Error('model required');
+    } catch (e) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_request', detail: (e as Error).message }));
+      return;
+    }
+
+    const response = this.recorder.record(request);
+    res.writeHead(200);
+    res.end(JSON.stringify(response));
+  }
+
+  private handleBody(req: http.IncomingMessage, handler: (body: string) => void): void {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => handler(Buffer.concat(chunks).toString()));
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

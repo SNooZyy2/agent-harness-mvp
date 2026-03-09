@@ -1,0 +1,124 @@
+import Database from 'better-sqlite3';
+import type { HarnessDb } from './types.js';
+export type { HarnessDb } from './types.js';
+
+/**
+ * Phase 1 schema for harness.db (ADR-001, ADR-003, ADR-004).
+ * All learning table schemas follow ADR-003 as the authoritative source.
+ */
+const SCHEMA_SQL = `
+-- ADR-003: SONA trajectory recording
+CREATE TABLE IF NOT EXISTS sona_trajectories (
+  trajectory_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER,
+  task_description TEXT NOT NULL,
+  model TEXT NOT NULL,
+  quality REAL NOT NULL CHECK(quality >= 0.0 AND quality <= 1.0),
+  outcome TEXT NOT NULL DEFAULT 'success',
+  duration_ms INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ADR-003: Pattern clustering state
+CREATE TABLE IF NOT EXISTS sona_patterns (
+  pattern_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  centroid BLOB NOT NULL,
+  member_count INTEGER NOT NULL DEFAULT 0,
+  avg_quality REAL,
+  label TEXT,
+  confidence REAL NOT NULL DEFAULT 0.5,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ADR-003: Routing decisions for divergence tracking
+CREATE TABLE IF NOT EXISTS routing_decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trajectory_id INTEGER REFERENCES sona_trajectories(trajectory_id),
+  session_id INTEGER,
+  recommended_model TEXT NOT NULL,
+  actual_model TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  basis TEXT NOT NULL DEFAULT 'fallback',
+  diverged INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ADR-003: EWC state (single-row)
+CREATE TABLE IF NOT EXISTS ewc_state (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  fisher_diagonal BLOB,
+  parameter_means BLOB,
+  trajectory_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ADR-004: Routing divergence tracking
+CREATE TABLE IF NOT EXISTS routing_divergences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER,
+  task_category TEXT,
+  recommended_model TEXT NOT NULL,
+  actual_model TEXT NOT NULL,
+  outcome TEXT,
+  quality REAL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ADR-001: HNSW index snapshot
+CREATE TABLE IF NOT EXISTS hnsw_snapshot (
+  id INTEGER PRIMARY KEY,
+  index_data BLOB NOT NULL,
+  vector_count INTEGER,
+  dimensions INTEGER DEFAULT 384,
+  snapshot_timestamp TEXT NOT NULL
+);
+
+-- ADR-001: Harness metrics (append-only)
+CREATE TABLE IF NOT EXISTS harness_metrics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER,
+  metric_name TEXT NOT NULL,
+  metric_value REAL,
+  metadata TEXT,
+  timestamp TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ADR-001: Generic key-value bookkeeping
+CREATE TABLE IF NOT EXISTS metadata (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+export function openHarnessDb(dbPath: string): HarnessDb {
+  const db = new Database(dbPath);
+
+  // WAL mode for concurrent reads
+  db.pragma('journal_mode = WAL');
+  db.pragma('busy_timeout = 5000');
+  db.pragma('foreign_keys = ON');
+
+  // Create schema
+  db.exec(SCHEMA_SQL);
+
+  // Initialize EWC state row if not present
+  db.prepare(
+    'INSERT OR IGNORE INTO ewc_state (id, trajectory_count) VALUES (1, 0)'
+  ).run();
+
+  return {
+    db,
+    close() {
+      db.close();
+    },
+    getTrajectoryCount() {
+      const row = db.prepare('SELECT COUNT(*) as cnt FROM sona_trajectories').get() as { cnt: number };
+      return row.cnt;
+    },
+    getPatternCount() {
+      const row = db.prepare('SELECT COUNT(*) as cnt FROM sona_patterns').get() as { cnt: number };
+      return row.cnt;
+    },
+  };
+}

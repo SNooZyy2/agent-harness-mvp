@@ -1,0 +1,340 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { SidecarServer } from '../../src/sidecar/server.js';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as path from 'node:path';
+import * as os from 'node:os';
+
+function tmpDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'harness-test-'));
+}
+
+function request(port: number, method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : undefined;
+    const req = http.request(
+      { hostname: '127.0.0.1', port, path, method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {} },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString();
+          try { resolve({ status: res.statusCode!, body: JSON.parse(text) }); }
+          catch { resolve({ status: res.statusCode!, body: text }); }
+        });
+      },
+    );
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+describe('SidecarServer', () => {
+  let server: SidecarServer;
+  let dir: string;
+
+  beforeEach(() => {
+    dir = tmpDir();
+  });
+
+  afterEach(async () => {
+    if (server) await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('starts and creates harness.db with all Phase 1 tables', async () => {
+    server = new SidecarServer({
+      port: 0, // will pick random port in test
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+
+    // Use a specific port for testing
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+
+    expect(server.state).toBe('running');
+    expect(fs.existsSync(path.join(dir, 'harness.db'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'harness.pid'))).toBe(true);
+
+    // Verify all 8 Phase 1 tables exist
+    const tables = server.db!.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+    ).all() as Array<{ name: string }>;
+    const tableNames = tables.map(t => t.name);
+
+    expect(tableNames).toContain('sona_trajectories');
+    expect(tableNames).toContain('sona_patterns');
+    expect(tableNames).toContain('routing_decisions');
+    expect(tableNames).toContain('ewc_state');
+    expect(tableNames).toContain('routing_divergences');
+    expect(tableNames).toContain('hnsw_snapshot');
+    expect(tableNames).toContain('harness_metrics');
+    expect(tableNames).toContain('metadata');
+  });
+
+  it('writes and reads PID file', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+
+    const pid = fs.readFileSync(path.join(dir, 'harness.pid'), 'utf-8').trim();
+    expect(parseInt(pid, 10)).toBe(process.pid);
+  });
+
+  it('removes PID file on stop', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+    await server.stop();
+
+    expect(fs.existsSync(path.join(dir, 'harness.pid'))).toBe(false);
+  });
+
+  it('refuses to start when another instance is running (same PID file)', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    const pidFile = path.join(dir, 'harness.pid');
+
+    // Write our own PID to simulate running instance
+    fs.writeFileSync(pidFile, String(process.pid));
+
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: pidFile,
+    });
+
+    await expect(server.start()).rejects.toThrow(/already running/);
+  });
+
+  it('cleans up stale PID file from dead process', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    const pidFile = path.join(dir, 'harness.pid');
+
+    // Write a PID that definitely doesn't exist
+    fs.writeFileSync(pidFile, '999999999');
+
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: pidFile,
+    });
+
+    await server.start();
+    expect(server.state).toBe('running');
+  });
+});
+
+describe('SidecarServer HTTP endpoints', () => {
+  let server: SidecarServer;
+  let dir: string;
+  let port: number;
+
+  beforeEach(async () => {
+    dir = tmpDir();
+    port = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+  });
+
+  afterEach(async () => {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // --- /health ---
+
+  it('GET /health returns status with degradation level', async () => {
+    const res = await request(port, 'GET', '/health');
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.state).toBe('running');
+    expect(typeof body.level).toBe('number');
+    expect(typeof body.uptime).toBe('number');
+    expect(typeof body.memoryMb).toBe('number');
+    expect(Array.isArray(body.nativeModules)).toBe(true);
+    expect(Array.isArray(body.missingModules)).toBe(true);
+  });
+
+  // --- /stats ---
+
+  it('GET /stats returns trajectory and pattern counts', async () => {
+    const res = await request(port, 'GET', '/stats');
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.trajectoryCount).toBe(0);
+    expect(body.patternCount).toBe(0);
+    expect(body.routerStats).toBeDefined();
+  });
+
+  // --- /route ---
+
+  it('POST /route returns model recommendation from fallback router', async () => {
+    const res = await request(port, 'POST', '/route', {
+      taskDescription: 'implement new feature with tests',
+    });
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.model).toBeDefined();
+    expect(body.confidence).toBeDefined();
+    expect(body.reason).toBeDefined();
+    expect(body.tier).toBeDefined();
+    expect(['haiku', 'sonnet', 'opus']).toContain(body.tier);
+  });
+
+  it('POST /route routes complex tasks to opus', async () => {
+    const res = await request(port, 'POST', '/route', {
+      taskDescription: 'design system architecture for the new microservices platform',
+    });
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.tier).toBe('opus');
+  });
+
+  it('POST /route routes simple tasks to haiku', async () => {
+    const res = await request(port, 'POST', '/route', {
+      taskDescription: 'fix typo in the readme file',
+    });
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.tier).toBe('haiku');
+  });
+
+  it('POST /route defaults to sonnet for ambiguous tasks', async () => {
+    const res = await request(port, 'POST', '/route', {
+      taskDescription: 'update the user profile page',
+    });
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.tier).toBe('sonnet');
+  });
+
+  it('POST /route rejects missing taskDescription', async () => {
+    const res = await request(port, 'POST', '/route', {});
+    expect(res.status).toBe(400);
+  });
+
+  // --- /learn ---
+
+  it('POST /learn stores trajectory and returns ID', async () => {
+    const res = await request(port, 'POST', '/learn', {
+      sessionId: 1,
+      taskDescription: 'analyze authentication module',
+      model: 'claude-sonnet-4-6',
+      outcome: 'success',
+      findingsCount: 3,
+      linesAnalyzed: 200,
+      totalLines: 500,
+    });
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(typeof body.trajectoryId).toBe('number');
+    expect(typeof body.quality).toBe('number');
+    expect(body.quality).toBeGreaterThan(0);
+    expect(body.quality).toBeLessThanOrEqual(1);
+  });
+
+  it('POST /learn increments trajectory count', async () => {
+    await request(port, 'POST', '/learn', {
+      sessionId: 1,
+      taskDescription: 'task one',
+      model: 'claude-sonnet-4-6',
+      outcome: 'success',
+    });
+    await request(port, 'POST', '/learn', {
+      sessionId: 1,
+      taskDescription: 'task two',
+      model: 'claude-sonnet-4-6',
+      outcome: 'success',
+    });
+
+    const statsRes = await request(port, 'GET', '/stats');
+    const stats = statsRes.body as Record<string, unknown>;
+    expect(stats.trajectoryCount).toBe(2);
+  });
+
+  it('POST /learn records divergence when recommended != actual', async () => {
+    const res = await request(port, 'POST', '/learn', {
+      sessionId: 1,
+      taskDescription: 'analyze code',
+      model: 'claude-opus-4-6',
+      recommendedModel: 'claude-sonnet-4-6',
+      outcome: 'success',
+    });
+    expect(res.status).toBe(200);
+
+    const body = res.body as Record<string, unknown>;
+    expect(body.divergence).toBe(true);
+
+    // Verify divergence recorded in DB
+    const row = server.db!.db.prepare(
+      'SELECT * FROM routing_divergences WHERE session_id = 1'
+    ).get() as Record<string, unknown> | undefined;
+    expect(row).toBeDefined();
+    expect(row!.recommended_model).toBe('claude-sonnet-4-6');
+    expect(row!.actual_model).toBe('claude-opus-4-6');
+  });
+
+  it('POST /learn computes quality using ADR-003 formula', async () => {
+    // High quality: 3 findings, full depth, high severity
+    const high = await request(port, 'POST', '/learn', {
+      sessionId: 1,
+      taskDescription: 'deep security audit',
+      model: 'claude-opus-4-6',
+      outcome: 'success',
+      findingsCount: 5,
+      linesAnalyzed: 500,
+      totalLines: 500,
+      hasHighSeverity: true,
+    });
+    const highBody = high.body as { quality: number };
+    expect(highBody.quality).toBe(1); // capped at 1.0
+
+    // Low quality: failure, no findings
+    const low = await request(port, 'POST', '/learn', {
+      sessionId: 1,
+      taskDescription: 'failed task',
+      model: 'claude-haiku-4-5-20251001',
+      outcome: 'failure',
+    });
+    const lowBody = low.body as { quality: number };
+    expect(lowBody.quality).toBeLessThan(highBody.quality);
+  });
+
+  it('POST /learn rejects missing required fields', async () => {
+    const res = await request(port, 'POST', '/learn', { sessionId: 1 });
+    expect(res.status).toBe(400);
+  });
+
+  // --- 404 ---
+
+  it('returns 404 for unknown endpoints', async () => {
+    const res = await request(port, 'GET', '/nonexistent');
+    expect(res.status).toBe(404);
+  });
+});
