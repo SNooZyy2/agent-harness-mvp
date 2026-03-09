@@ -205,6 +205,7 @@ A Part is DONE when:
 5. GitHub Issue is closed with a comment noting files and evidence
 6. No lint errors (`npm run lint`)
 7. **Test count is proportional to Part complexity** — a Part with 5 behavior statements and 3 thresholds should have ≥8 tests, not 1
+8. **Changes are committed before moving to the next Part** — commit the related files with a message referencing the issue number (e.g., `feat(hooks): implement pre-task hook — closes #10`). Never batch multiple Parts into a single uncommitted blob. Each Part = at least one commit.
 
 ## What NOT To Do
 
@@ -215,3 +216,4 @@ A Part is DONE when:
 - Do not refactor working code that isn't part of the current Part
 - Do not add comments explaining obvious code — only comment non-obvious decisions
 - Do not inflate metrics or performance claims in code comments
+- **Do not use subagents to read or summarize ADRs** — ADRs are ground truth specs; summaries risk omitting critical details. Always read ADR files directly with the Read tool. Plan work to fit within a single context window.
