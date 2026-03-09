@@ -15,13 +15,15 @@ CREATE TABLE IF NOT EXISTS sona_trajectories (
   model TEXT NOT NULL,
   quality REAL NOT NULL CHECK(quality >= 0.0 AND quality <= 1.0),
   outcome TEXT NOT NULL DEFAULT 'success',
+  source TEXT NOT NULL DEFAULT 'live',
   duration_ms INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- ADR-003: Pattern clustering state
 CREATE TABLE IF NOT EXISTS sona_patterns (
-  pattern_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pattern_id INTEGER NOT NULL UNIQUE,
   centroid BLOB NOT NULL,
   member_count INTEGER NOT NULL DEFAULT 0,
   avg_quality REAL,
@@ -57,7 +59,7 @@ CREATE TABLE IF NOT EXISTS ewc_state (
 CREATE TABLE IF NOT EXISTS routing_divergences (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id INTEGER,
-  task_category TEXT,
+  task_category TEXT NOT NULL DEFAULT '',
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,
   outcome TEXT,
