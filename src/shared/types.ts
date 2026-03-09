@@ -32,6 +32,7 @@ export interface RouteRequest {
   readonly taskDescription: string;
   readonly sessionId?: number;
   readonly agentType?: string;
+  readonly taskCategory?: string;
 }
 
 export interface RouteResponse {
@@ -40,6 +41,8 @@ export interface RouteResponse {
   readonly reason: string;
   readonly tier: 'haiku' | 'sonnet' | 'opus';
   readonly enrichment?: Record<string, string>;
+  readonly totalTokens?: number;
+  readonly droppedPriorities?: readonly number[];
 }
 
 // --- Learning (ADR-003) ---
@@ -50,6 +53,9 @@ export interface LearnRequest {
   readonly model: string;
   readonly outcome: 'success' | 'failure' | 'partial' | 'escalated';
   readonly recommendedModel?: string;
+  readonly routeConfidence?: number;
+  readonly routeBasis?: string;
+  readonly taskCategory?: string;
   readonly findingsCount?: number;
   readonly linesAnalyzed?: number;
   readonly totalLines?: number;
@@ -91,14 +97,6 @@ export interface RouterCapability {
   addVector(id: string, embedding: Float32Array): Promise<void>;
   save(): Promise<void>;
   load(): Promise<void>;
-}
-
-export interface SonaCapability {
-  startTrajectory(id: string): void;
-  endTrajectory(id: string, quality: number): void;
-  tick(): void;
-  forceLearn(): void;
-  getPatternCount(): number;
 }
 
 export interface EwcCapability {
