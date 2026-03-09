@@ -22,7 +22,7 @@ describe('computeQuality', () => {
     expect(q).toBe(1); // 0.5*1 + 0.3*1 + 0.2*1 = 1.0
   });
 
-  it('computes zero quality for failure with no findings', () => {
+  it('computes zero quality for no findings, no depth, no severity', () => {
     const q = computeQuality({
       sessionId: 1,
       taskDescription: 'test',
@@ -32,11 +32,11 @@ describe('computeQuality', () => {
       linesAnalyzed: 0,
       totalLines: 100,
     });
-    // (0.5*0 + 0.3*0 + 0.2*0) * 0.2 = 0
+    // 0.5*0 + 0.3*0 + 0.2*0 = 0
     expect(q).toBe(0);
   });
 
-  it('applies outcome modifiers correctly', () => {
+  it('quality is independent of outcome (ADR-003 formula has no outcome modifier)', () => {
     const base: LearnRequest = {
       sessionId: 1,
       taskDescription: 'test',
@@ -48,13 +48,9 @@ describe('computeQuality', () => {
     };
 
     const success = computeQuality({ ...base, outcome: 'success' });
-    const partial = computeQuality({ ...base, outcome: 'partial' });
-    const escalated = computeQuality({ ...base, outcome: 'escalated' });
     const failure = computeQuality({ ...base, outcome: 'failure' });
 
-    expect(success).toBeGreaterThan(partial);
-    expect(partial).toBeGreaterThan(escalated);
-    expect(escalated).toBeGreaterThan(failure);
+    expect(success).toBe(failure);
   });
 
   it('clamps quality to [0, 1] range', () => {

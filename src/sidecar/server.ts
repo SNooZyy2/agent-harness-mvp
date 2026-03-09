@@ -1,8 +1,8 @@
 import * as http from 'node:http';
 import * as fs from 'node:fs';
-import { type HarnessConfig, type HealthStatus, type RouteRequest, type RouteResponse, type LearnRequest, type LearnResponse, type SidecarState, DegradationLevel } from '../shared/types.js';
+import { type HarnessConfig, type HealthStatus, type RouteRequest, type LearnRequest, type SidecarState } from '../shared/types.js';
 import { loadConfig } from '../shared/config.js';
-import { openHarnessDb, type HarnessDb } from '../shared/db.js';
+import { openHarnessDb } from '../shared/db.js';
 import { NativeAccelerator } from './native-accelerator.js';
 import { HarnessRouter } from '../routing/router.js';
 import { TrajectoryRecorder } from '../learning/trajectory.js';
@@ -11,7 +11,6 @@ export class SidecarServer {
   private server: http.Server | null = null;
   private _state: SidecarState = 'starting';
   private readonly startTime = Date.now();
-  private lastActivityMs = Date.now();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly config: HarnessConfig;
@@ -79,6 +78,11 @@ export class SidecarServer {
       this.server = null;
     }
 
+    if (this.recorder) {
+      this.recorder.dispose();
+      this.recorder = null;
+    }
+
     if (this.harnessDb) {
       this.harnessDb.close();
       this.harnessDb = null;
@@ -90,7 +94,6 @@ export class SidecarServer {
 
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.lastActivityMs = Date.now();
     this.idleTimer = setTimeout(() => this.sleep(), this.config.idleTimeoutMs);
   }
 

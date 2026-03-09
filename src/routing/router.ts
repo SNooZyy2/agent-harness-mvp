@@ -118,7 +118,7 @@ export class HarnessRouter {
         // VectorDb returns distance (lower = more similar), convert to similarity
         const similarity = 1 / (1 + best.score);
 
-        if (similarity >= 0.6) {
+        if (similarity >= 0.7) {
           this.nativeRoutes++;
           const tier = extractTier(best.id);
           return {
@@ -161,10 +161,10 @@ export class HarnessRouter {
       }
     }
 
-    // Default: sonnet
+    // Default: sonnet (ADR-003 §Router-4: default confidence 0.5)
     return {
       model: 'claude-sonnet-4-6',
-      confidence: 0.2,
+      confidence: 0.5,
       reason: 'default',
       tier: 'sonnet',
     };

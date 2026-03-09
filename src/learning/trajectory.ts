@@ -112,7 +112,7 @@ export class TrajectoryRecorder {
         request.recommendedModel,
         request.model,
         0.5,
-        'post-task',
+        'heuristic',
         diverged ? 1 : 0,
       );
 
@@ -173,15 +173,11 @@ function computeQuality(request: LearnRequest): number {
     : 0.5; // default depth when not provided
   const severityScore = request.hasHighSeverity ? 1.0 : 0.0;
 
-  // Outcome modifier
-  let outcomeModifier = 1.0;
-  if (request.outcome === 'failure') outcomeModifier = 0.2;
-  else if (request.outcome === 'partial') outcomeModifier = 0.6;
-  else if (request.outcome === 'escalated') outcomeModifier = 0.4;
-
-  const raw = (FINDINGS_WEIGHT * findingsScore
+  // ADR-003 §Quality-1: quality = clamp(0, 1, findings×0.5 + depth×0.3 + severity×0.2)
+  // No outcome modifier — the formula uses only the three weighted components
+  const raw = FINDINGS_WEIGHT * findingsScore
     + DEPTH_WEIGHT * depthScore
-    + SEVERITY_WEIGHT * severityScore) * outcomeModifier;
+    + SEVERITY_WEIGHT * severityScore;
 
   return Math.max(0, Math.min(1, Math.round(raw * 1000) / 1000));
 }
