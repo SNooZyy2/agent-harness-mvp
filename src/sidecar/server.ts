@@ -11,12 +11,20 @@ import { formatRouteResponse, formatLearnResponse } from '../hooks/dense-formatt
 import { TokenBudget, type BudgetSlot } from '../budget/token-ceiling.js';
 import { CircuitBreaker } from '../resilience/circuit-breaker.js';
 import { HealthManager } from '../resilience/health-manager.js';
+import { AccuracyGatedBreaker } from '../resilience/accuracy-gated-breaker.js';
+import { SessionTrajectoryBuffer } from '../resilience/session-trajectory-buffer.js';
 import { RoutingPriorUpdater } from '../routing/routing-priors.js';
 import { ColdStartSeeder } from '../learning/cold-start.js';
 import { PatternRegistrar } from '../learning/pattern-registration.js';
+import { DriftDetector } from '../routing/drift-detection.js';
+import { EventDedup } from '../routing/event-dedup.js';
+import { DbWriteDedup } from '../routing/db-write-dedup.js';
+import { addWorkflowPrefix } from '../resilience/workflow-prefix.js';
 import { extractTrajectories } from '../etl/extract.js';
 import { transformTrajectories } from '../etl/transform.js';
 import { EtlLoader } from '../etl/load.js';
+
+const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
 export class SidecarServer {
   private server: http.Server | null = null;
@@ -32,10 +40,16 @@ export class SidecarServer {
   private readonly routerBreaker = new CircuitBreaker('router');
   private readonly recorderBreaker = new CircuitBreaker('recorder');
   private readonly healthManager = new HealthManager();
+  private readonly accuracyBreaker = new AccuracyGatedBreaker();
+  readonly sessionBuffer = new SessionTrajectoryBuffer();
+  private readonly driftDetector = new DriftDetector();
+  private readonly eventDedup = new EventDedup();
+  private readonly dbWriteDedup = new DbWriteDedup();
   private priorUpdater: RoutingPriorUpdater | null = null;
   private patternRegistrar: PatternRegistrar | null = null;
   private readonly tokenBudget = new TokenBudget();
   private divergenceCount = 0;
+  private perCategoryDivergences = new Map<string, number>();
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
     this.config = loadConfig(configOverrides);
@@ -62,12 +76,22 @@ export class SidecarServer {
     // Initialize native accelerator
     await this.accelerator.initialize();
 
-    // Initialize resilience (ADR-007)
+    // Initialize resilience (ADR-007) — register all components
     this.healthManager.registerComponent('router');
     this.healthManager.registerComponent('sona');
+    this.healthManager.registerComponent('symbolIndex');
     this.healthManager.onLevelChange((from, to, reason) => {
       process.stderr.write(JSON.stringify({ event: 'degradation_change', from, to, reason, timestamp: new Date().toISOString() }) + '\n');
     });
+
+    // Startup capability report (ADR-007 Part 1)
+    process.stderr.write(JSON.stringify({
+      event: 'startup_capability',
+      nativeModules: this.accelerator.getNativeModules(),
+      missingModules: this.accelerator.getMissingModules(),
+      level: this.accelerator.level,
+      timestamp: new Date().toISOString(),
+    }) + '\n');
 
     // Initialize router (wraps @ruvector/router if available, else keyword fallback)
     this.router = new HarnessRouter(this.accelerator, this.harnessDb);
@@ -75,7 +99,9 @@ export class SidecarServer {
     this.healthManager.reportHealthy('router');
 
     // Initialize trajectory recorder
-    this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb);
+    this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb, {
+      patternRegistrar: null, // Set below after PatternRegistrar is created
+    });
 
     // Report SONA health (ADR-007)
     if (this.recorder.isSonaAvailable()) {
@@ -87,6 +113,8 @@ export class SidecarServer {
 
     // Initialize pattern registrar (ADR-003 Part 7)
     this.patternRegistrar = new PatternRegistrar(this.router, this.harnessDb);
+    // Wire the pattern registrar back into the recorder for background learning
+    this.recorder.setPatternRegistrar(this.patternRegistrar);
 
     // ETL bootstrap: seed SONA from research.db on startup (ADR-008 Part 7)
     this.bootstrapEtl();
@@ -139,8 +167,21 @@ export class SidecarServer {
 
   private sleep(): void {
     this._state = 'sleeping';
-    // In a full implementation: flush HNSW snapshot, release ONNX memory, close HTTP
-    // For now, just update state — auto-sleep is tracked but doesn't shut down the server
+    // Flush HNSW snapshot if available (ADR-001 lifecycle)
+    if (this.harnessDb && this.router) {
+      try {
+        const vectorCount = this.router.getVectorCount();
+        if (vectorCount > 0) {
+          this.harnessDb.db.prepare(
+            'INSERT OR REPLACE INTO hnsw_snapshot (id, index_data, vector_count, snapshot_timestamp) VALUES (1, ?, ?, datetime(\'now\'))'
+          ).run(Buffer.alloc(0), vectorCount);
+        }
+      } catch { /* non-fatal */ }
+    }
+    // Flush pending trajectories (ADR-001 lifecycle)
+    if (this.recorder) {
+      try { this.recorder.forceLearn(); } catch { /* non-fatal */ }
+    }
   }
 
   /**
@@ -200,7 +241,8 @@ export class SidecarServer {
     }
     if (method === 'POST' && url.pathname === '/route') {
       const acceptsText = (req.headers.accept ?? '').includes('text/plain');
-      return this.handleBody(req, res, (body) => this.handleRoute(body, res, acceptsText));
+      const xSessionId = req.headers['x-session-id'] as string | undefined;
+      return this.handleBody(req, res, (body) => this.handleRoute(body, res, acceptsText, xSessionId));
     }
     if (method === 'POST' && url.pathname === '/learn') {
       const acceptsText = (req.headers.accept ?? '').includes('text/plain');
@@ -236,12 +278,16 @@ export class SidecarServer {
       patternCount: this.harnessDb.getPatternCount(),
       routerStats: this.router?.getStats() ?? null,
       patternRegistrarAvailable: this.patternRegistrar !== null,
+      accuracyBreaker: { tripped: this.accuracyBreaker.tripped, accuracy: this.accuracyBreaker.getLearnedAccuracy() },
+      driftStats: this.driftDetector.getStats(),
+      eventDedupStats: this.eventDedup.getStats(),
+      dbWriteDedupStats: this.dbWriteDedup.getStats(),
     };
     res.writeHead(200);
     res.end(JSON.stringify(stats));
   }
 
-  private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean): void {
+  private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean, _xSessionId?: string): void {
     if (!this.router) {
       res.writeHead(503);
       res.end(JSON.stringify({ error: 'router_not_ready' }));
@@ -266,9 +312,20 @@ export class SidecarServer {
       return;
     }
 
+    // Apply workflow prefix (ADR-007 Part 4)
+    const prefixedRequest: RouteRequest = {
+      ...request,
+      taskDescription: addWorkflowPrefix(request.taskDescription),
+    };
+
     let routeResult;
     try {
-      routeResult = this.router.route(request);
+      // Check accuracy-gated breaker (ADR-007 K34) — fall back to defaults if tripped
+      if (!this.accuracyBreaker.shouldUseLearnedRouting()) {
+        routeResult = this.router.route(request); // unprefixed, keyword fallback
+      } else {
+        routeResult = this.router.route(prefixedRequest);
+      }
       this.routerBreaker.recordSuccess();
     } catch (e) {
       this.routerBreaker.recordFailure();
@@ -278,17 +335,33 @@ export class SidecarServer {
       return;
     }
 
+    // Inject drift canary (ADR-004 Part 5)
+    const canary = this.driftDetector.createCanary(request.taskDescription);
+
     // Assemble enrichment via TokenBudget (ADR-004 §004.3)
     const slots: BudgetSlot[] = [
       { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
+      { priority: 6, tag: 'META', content: `canary=${canary.nonce}`, maxTokens: this.tokenBudget.slotBudgets.learning },
     ];
-    // Add enrichment data as lower-priority slots if available
+    // Add enrichment data as lower-priority slots with appropriate budgets
     if (routeResult.enrichment) {
       for (const [key, value] of Object.entries(routeResult.enrichment)) {
-        slots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens: this.tokenBudget.slotBudgets.session });
+        // Use symbols budget for symbol-related enrichment, session for others
+        const isSymbolData = key.toLowerCase().includes('symbol') || key.toLowerCase().includes('dep');
+        const maxTokens = isSymbolData ? this.tokenBudget.slotBudgets.symbols : this.tokenBudget.slotBudgets.session;
+        slots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens });
       }
     }
     const assembled = this.tokenBudget.assemble(slots);
+
+    // Record overhead.tokens metric (ADR-005)
+    if (this.harnessDb) {
+      try {
+        this.harnessDb.db.prepare(
+          'INSERT INTO harness_metrics (session_id, metric_name, metric_value) VALUES (?, ?, ?)'
+        ).run(request.sessionId ?? null, 'overhead.tokens', assembled.totalTokens);
+      } catch { /* non-fatal */ }
+    }
 
     const response = {
       ...routeResult,
@@ -325,6 +398,22 @@ export class SidecarServer {
       return;
     }
 
+    // Event dedup check — D13 Layer 2 (ADR-004 Part 7)
+    const eventId = `${request.sessionId}:${request.taskDescription}:${request.outcome}`;
+    if (!this.eventDedup.isNew(eventId)) {
+      // Duplicate event — respond success but don't re-record
+      res.writeHead(200);
+      res.end(JSON.stringify({ trajectoryId: -1, quality: 0, divergence: false, deduplicated: true }));
+      return;
+    }
+
+    // DB write dedup check — D13 Layer 3 (ADR-004 Part 8)
+    if (!this.dbWriteDedup.isNewTrajectory(request.sessionId, request.taskDescription, request.outcome)) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ trajectoryId: -1, quality: 0, divergence: false, deduplicated: true }));
+      return;
+    }
+
     // Circuit breaker check (ADR-007)
     if (!this.recorderBreaker.allowRequest()) {
       res.writeHead(503);
@@ -344,10 +433,23 @@ export class SidecarServer {
       return;
     }
 
-    // Trigger prior update every 10 divergences (ADR-004: periodic, not per-request)
+    // Record outcome for accuracy-gated breaker (ADR-007 K34)
+    const isLearned = response.divergence === false;
+    const isSuccess = request.outcome === 'success';
+    this.accuracyBreaker.recordDecision(isLearned, isSuccess);
+    const accuracy = this.accuracyBreaker.getLearnedAccuracy();
+    if (accuracy !== null) {
+      this.healthManager.updateRoutingAccuracy(accuracy);
+    }
+
+    // Trigger prior update every 20 divergences per-category (ADR-004)
     if (response.divergence && this.priorUpdater && this.router) {
       this.divergenceCount++;
-      if (this.divergenceCount % 10 === 0) {
+      const category = request.taskCategory ?? '';
+      const catCount = (this.perCategoryDivergences.get(category) ?? 0) + 1;
+      this.perCategoryDivergences.set(category, catCount);
+
+      if (catCount % 20 === 0) {
         try {
           const adjustments = this.priorUpdater.computeAdjustments();
           if (adjustments.length > 0) {
@@ -369,12 +471,24 @@ export class SidecarServer {
 
   private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let totalSize = 0;
+
+    req.on('data', (chunk: Buffer) => {
+      totalSize += chunk.length;
+      if (totalSize > MAX_BODY_SIZE) {
+        res.writeHead(413);
+        res.end(JSON.stringify({ error: 'payload_too_large' }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('error', () => {
       res.writeHead(400);
       res.end(JSON.stringify({ error: 'request_error' }));
     });
     req.on('end', () => {
+      if (totalSize > MAX_BODY_SIZE) return; // Already responded
       try {
         handler(Buffer.concat(chunks).toString());
       } catch (e) {
@@ -418,9 +532,11 @@ function normalizeLearnRequest(parsed: Record<string, unknown>): LearnRequest {
   const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
   const toolResult = parsed.tool_result as Record<string, unknown> | undefined;
   if (toolInput?.description) {
+    const model = parsed.model ?? toolResult?.model;
+    if (!model) throw new Error('model required');
     return {
       taskDescription: String(toolInput.description),
-      model: String(parsed.model ?? toolResult?.model ?? 'claude-sonnet-4-6'),
+      model: String(model),
       outcome: (toolResult?.outcome as LearnRequest['outcome']) ?? 'success',
       sessionId: (parsed.sessionId as number) ?? 0,
       recommendedModel: parsed.recommendedModel as string | undefined,

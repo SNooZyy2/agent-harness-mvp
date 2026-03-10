@@ -1,4 +1,5 @@
 import type { LearnRequest, LearnResponse, HarnessDb } from '../shared/types.js';
+import type { PatternRegistrar, LearnedPattern } from './pattern-registration.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
 import { hashActivations } from '../shared/hash-embed.js';
 
@@ -9,6 +10,7 @@ import { hashActivations } from '../shared/hash-embed.js';
  *   1. beginTrajectory with hash embedding of task description
  *   2. endTrajectory with computed quality score
  *   3. Periodically tick() for background K-means++ pattern extraction
+ *   4. After tick(), extract patterns and register as router intents (ADR-003 Part 3/7)
  *
  * When native is unavailable:
  *   - Records to harness.db only (no SONA learning, just storage)
@@ -34,17 +36,28 @@ const FINDINGS_WEIGHT = 0.5;
 const DEPTH_WEIGHT = 0.3;
 const SEVERITY_WEIGHT = 0.2;
 
+interface RecorderDeps {
+  patternRegistrar: PatternRegistrar | null;
+}
+
 export class TrajectoryRecorder {
   private sonaEngine: SonaEngineLike | null = null;
   private readonly harnessDb: HarnessDb;
   private readonly accelerator: NativeAccelerator;
+  private patternRegistrar: PatternRegistrar | null;
   private trajectoryCount = 0;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
 
-  constructor(accelerator: NativeAccelerator, harnessDb: HarnessDb) {
+  constructor(accelerator: NativeAccelerator, harnessDb: HarnessDb, deps?: Partial<RecorderDeps>) {
     this.accelerator = accelerator;
     this.harnessDb = harnessDb;
+    this.patternRegistrar = deps?.patternRegistrar ?? null;
     this.initSona();
+  }
+
+  /** Wire in the PatternRegistrar after construction (for circular dependency resolution). */
+  setPatternRegistrar(registrar: PatternRegistrar): void {
+    this.patternRegistrar = registrar;
   }
 
   private initSona(): void {
@@ -56,7 +69,7 @@ export class TrajectoryRecorder {
       try {
         this.sonaEngine = new sonaMod.SonaEngine(384);
         // Tick every 5 minutes for background learning (ADR-003: override native 1h default)
-        this.tickInterval = setInterval(() => this.sonaEngine?.tick(), 5 * 60 * 1000);
+        this.tickInterval = setInterval(() => this.backgroundLearningCycle(), 5 * 60 * 1000);
       } catch {
         this.sonaEngine = null;
       }
@@ -85,8 +98,7 @@ export class TrajectoryRecorder {
     // Runs async via setImmediate to avoid blocking the /learn response (ADR-003: non-blocking)
     this.trajectoryCount++;
     if (this.sonaEngine && this.trajectoryCount % 10 === 0) {
-      const engine = this.sonaEngine;
-      setImmediate(() => { try { engine.tick(); } catch { /* non-fatal */ } });
+      setImmediate(() => this.backgroundLearningCycle());
     }
 
     // Record to harness.db — atomic transaction for multi-table writes (ADR-001)
@@ -145,6 +157,44 @@ export class TrajectoryRecorder {
     return { trajectoryId, quality, divergence: diverged };
   }
 
+  /**
+   * Full background learning cycle (ADR-003 Part 3):
+   * tick() → extract patterns → register as router intents → persist
+   */
+  private backgroundLearningCycle(): void {
+    if (!this.sonaEngine) return;
+    try {
+      this.sonaEngine.tick();
+
+      // Extract patterns and register them (ADR-003 Part 7)
+      if (this.patternRegistrar) {
+        const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
+        const patterns = (stats.patterns as LearnedPattern[] | undefined) ?? [];
+        if (patterns.length > 0) {
+          this.patternRegistrar.registerPatterns(patterns);
+        }
+      }
+
+      // Persist EWC state (ADR-003 Part 6: periodic persistence)
+      this.persistEwcState();
+    } catch {
+      // Non-fatal: background learning failure doesn't affect request handling
+    }
+  }
+
+  /** Persist EWC state to ewc_state table (ADR-003). */
+  private persistEwcState(): void {
+    if (!this.sonaEngine) return;
+    try {
+      const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
+      this.harnessDb.db.prepare(`
+        UPDATE ewc_state SET trajectory_count = ?, updated_at = datetime('now') WHERE id = 1
+      `).run(stats.trajectoryCount ?? this.trajectoryCount);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   isSonaAvailable(): boolean {
     return this.sonaEngine !== null;
   }
@@ -187,18 +237,17 @@ export class TrajectoryRecorder {
  */
 function computeQuality(request: LearnRequest): number {
   const findingsScore = Math.min(1.0, (request.findingsCount ?? 0) / 3);
+  // ADR-003: depth = 0 when totalLines is not provided (not 0.5)
   const depthScore = (request.totalLines && request.totalLines > 0)
     ? Math.min(1.0, (request.linesAnalyzed ?? 0) / request.totalLines)
-    : 0.5; // default depth when not provided
+    : 0;
   const severityScore = request.hasHighSeverity ? 1.0 : 0.0;
 
-  // ADR-003 §Quality-1: quality = clamp(0, 1, findings×0.5 + depth×0.3 + severity×0.2)
-  // No outcome modifier — the formula uses only the three weighted components
   const raw = FINDINGS_WEIGHT * findingsScore
     + DEPTH_WEIGHT * depthScore
     + SEVERITY_WEIGHT * severityScore;
 
-  return Math.max(0, Math.min(1, Math.round(raw * 1000) / 1000));
+  return Math.max(0, Math.min(1, raw));
 }
 
 export { computeQuality };

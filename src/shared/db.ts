@@ -91,6 +91,10 @@ CREATE TABLE IF NOT EXISTS metadata (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- ADR-005: Indexes on harness_metrics for efficient querying
+CREATE INDEX IF NOT EXISTS idx_metrics_session ON harness_metrics(session_id);
+CREATE INDEX IF NOT EXISTS idx_metrics_name ON harness_metrics(metric_name);
 `;
 
 export function openHarnessDb(dbPath: string): HarnessDb {

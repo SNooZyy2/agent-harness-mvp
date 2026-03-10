@@ -1,41 +1,55 @@
-import { DegradationLevel } from '../shared/types.js';
+import { DegradationLevel, type ComponentHealth } from '../shared/types.js';
 
-export type ComponentState = 'healthy' | 'degraded' | 'failed';
+type ComponentState = 'up' | 'degraded' | 'down';
 type LevelChangeCallback = (from: DegradationLevel, to: DegradationLevel, reason: string) => void;
 
 /**
  * HealthManager — tracks per-component state and computes overall degradation level (ADR-007 Part 1).
  *
- * Level 4 (Full):     SONA + Router + SymbolIndex
+ * Level 4 (Full):     SONA + Router + SymbolIndex + Sidecar
  * Level 3 (Learning): Router + SymbolIndex          [SONA down]
- * Level 2 (Static):   Hardcoded routes              [Router down]
- * Level 1 (Minimal):  Fallback only                 [All native down]
- * Level 0 (Bypass):   Sidecar dead                  [Not tracked here]
+ * Level 2 (Static):   Hardcoded routes + SymbolIndex [Router down]
+ * Level 1 (Minimal):  Hardcoded routes + paths       [SymbolIndex down]
+ * Level 0 (Bypass):   Sidecar dead                   [Not tracked here]
  */
 export class HealthManager {
   private readonly components = new Map<string, ComponentState>();
-  private _level: DegradationLevel = DegradationLevel.Level1_Fallback;
+  private _level: DegradationLevel = DegradationLevel.Minimal;
+  private _routingAccuracy = 1.0;
+  private _embeddingsValid = true;
   private readonly listeners: LevelChangeCallback[] = [];
 
   get level(): DegradationLevel { return this._level; }
 
   registerComponent(name: string): void {
-    this.components.set(name, 'failed');
+    this.components.set(name, 'down');
   }
 
   reportHealthy(name: string): void {
-    this.components.set(name, 'healthy');
+    this.components.set(name, 'up');
     this.recomputeLevel(`${name}_recovered`);
   }
 
   reportFailed(name: string): void {
-    this.components.set(name, 'failed');
+    this.components.set(name, 'down');
     this.recomputeLevel(`${name}_failed`);
   }
 
   reportDegraded(name: string): void {
     this.components.set(name, 'degraded');
     this.recomputeLevel(`${name}_degraded`);
+  }
+
+  /** Update routing accuracy from the accuracy-gated breaker (ADR-007 K34). */
+  updateRoutingAccuracy(accuracy: number): void {
+    this._routingAccuracy = accuracy;
+    this.recomputeLevel('routing_accuracy_changed');
+  }
+
+  /** Update embedding validity from mock detection (ADR-007 Part 2). */
+  updateEmbeddingsValid(valid: boolean): void {
+    this._embeddingsValid = valid;
+    this.recomputeLevel(valid ? 'embeddings_valid' : 'mock_embeddings_detected');
   }
 
   onLevelChange(callback: LevelChangeCallback): void {
@@ -46,28 +60,20 @@ export class HealthManager {
     return this.components;
   }
 
+  getComponentHealth(): ComponentHealth {
+    return {
+      sona: this.components.get('sona') ?? 'down',
+      router: this.components.get('router') ?? 'down',
+      symbolIndex: this.components.get('symbolIndex') ?? 'down',
+      routingAccuracy: this._routingAccuracy,
+      embeddingsValid: this._embeddingsValid,
+    };
+  }
+
   private recomputeLevel(reason: string): void {
     const prev = this._level;
-    const healthy = new Set<string>();
-
-    for (const [name, state] of this.components) {
-      if (state === 'healthy') healthy.add(name);
-    }
-
-    let newLevel: DegradationLevel;
-
-    if (healthy.has('sona') && healthy.has('router')) {
-      newLevel = DegradationLevel.Level4_FullNative;
-    } else if (healthy.has('router')) {
-      newLevel = DegradationLevel.Level3_PartialNative;
-    } else if (this.components.size > 0) {
-      // Sidecar is running with registered components — use JS fallback
-      newLevel = DegradationLevel.Level2_JsFallback;
-    } else {
-      // No components registered at all
-      newLevel = DegradationLevel.Level1_Fallback;
-    }
-
+    const health = this.getComponentHealth();
+    const newLevel = computeLevel(health);
     this._level = newLevel;
 
     if (newLevel !== prev) {
@@ -77,3 +83,25 @@ export class HealthManager {
     }
   }
 }
+
+/**
+ * ADR-007 §Part 1: Level computation from ComponentHealth.
+ * Matches the spec's computeLevel function exactly.
+ */
+export function computeLevel(health: ComponentHealth): DegradationLevel {
+  // Router down, invalid embeddings, or poor accuracy → static/minimal
+  if (health.router === 'down' || !health.embeddingsValid || health.routingAccuracy < 0.6) {
+    if (health.symbolIndex === 'up') return DegradationLevel.Static;
+    return DegradationLevel.Minimal;
+  }
+  // SONA down → Learning (router still active)
+  if (health.sona === 'down') {
+    if (health.symbolIndex === 'up') return DegradationLevel.Learning;
+    return DegradationLevel.Minimal;
+  }
+  // SymbolIndex down → Minimal
+  if (health.symbolIndex === 'down') return DegradationLevel.Minimal;
+  return DegradationLevel.Full;
+}
+
+export type { ComponentState };

@@ -1,15 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { HealthManager } from '../../src/resilience/health-manager.js';
+import { HealthManager, computeLevel } from '../../src/resilience/health-manager.js';
 import { DegradationLevel } from '../../src/shared/types.js';
 
 describe('HealthManager (ADR-007 Part 1)', () => {
-  it('starts at the level determined by component states', () => {
+  it('starts at Minimal with no components registered', () => {
     const manager = new HealthManager();
-    // With no components registered, should be Level1 (fallback)
-    expect(manager.level).toBe(DegradationLevel.Level1_Fallback);
+    expect(manager.level).toBe(DegradationLevel.Minimal);
   });
 
-  it('reports Level4 when all components are healthy', () => {
+  it('reports Full when all components are healthy', () => {
     const manager = new HealthManager();
     manager.registerComponent('sona');
     manager.registerComponent('router');
@@ -19,10 +18,10 @@ describe('HealthManager (ADR-007 Part 1)', () => {
     manager.reportHealthy('router');
     manager.reportHealthy('symbolIndex');
 
-    expect(manager.level).toBe(DegradationLevel.Level4_FullNative);
+    expect(manager.level).toBe(DegradationLevel.Full);
   });
 
-  it('degrades to Level3 when SONA fails', () => {
+  it('degrades to Learning when SONA fails', () => {
     const manager = new HealthManager();
     manager.registerComponent('sona');
     manager.registerComponent('router');
@@ -32,24 +31,25 @@ describe('HealthManager (ADR-007 Part 1)', () => {
     manager.reportHealthy('symbolIndex');
     manager.reportFailed('sona');
 
-    expect(manager.level).toBe(DegradationLevel.Level3_PartialNative);
+    expect(manager.level).toBe(DegradationLevel.Learning);
   });
 
-  it('degrades to Level2 when router fails', () => {
+  it('degrades to Static when router fails but symbolIndex is up', () => {
     const manager = new HealthManager();
     manager.registerComponent('sona');
     manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
 
+    manager.reportHealthy('symbolIndex');
     manager.reportFailed('sona');
     manager.reportFailed('router');
 
-    expect(manager.level).toBe(DegradationLevel.Level2_JsFallback);
+    expect(manager.level).toBe(DegradationLevel.Static);
   });
 
-  it('degrades to Level1 when all native components fail', () => {
+  it('degrades to Minimal when all native components fail', () => {
     const manager = new HealthManager();
-    // No components registered as healthy → Level1
-    expect(manager.level).toBe(DegradationLevel.Level1_Fallback);
+    expect(manager.level).toBe(DegradationLevel.Minimal);
   });
 
   it('emits degradation change events as structured JSON', () => {
@@ -57,6 +57,7 @@ describe('HealthManager (ADR-007 Part 1)', () => {
     const manager = new HealthManager();
     manager.registerComponent('sona');
     manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
 
     manager.onLevelChange((from, to, reason) => {
       events.push({ from, to, reason });
@@ -64,6 +65,7 @@ describe('HealthManager (ADR-007 Part 1)', () => {
 
     manager.reportHealthy('sona');
     manager.reportHealthy('router');
+    manager.reportHealthy('symbolIndex');
     // Now degrade
     manager.reportFailed('sona');
 
@@ -72,7 +74,7 @@ describe('HealthManager (ADR-007 Part 1)', () => {
     expect(lastEvent.reason).toContain('sona');
   });
 
-  it('tracks component state (healthy/degraded/failed)', () => {
+  it('tracks component state (up/degraded/down)', () => {
     const manager = new HealthManager();
     manager.registerComponent('sona');
     manager.registerComponent('router');
@@ -81,23 +83,113 @@ describe('HealthManager (ADR-007 Part 1)', () => {
     manager.reportFailed('router');
 
     const states = manager.getComponentStates();
-    expect(states.get('sona')).toBe('healthy');
-    expect(states.get('router')).toBe('failed');
+    expect(states.get('sona')).toBe('up');
+    expect(states.get('router')).toBe('down');
   });
 
   it('recovers level when failed component becomes healthy', () => {
     const manager = new HealthManager();
     manager.registerComponent('sona');
     manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
 
     manager.reportHealthy('sona');
     manager.reportHealthy('router');
-    expect(manager.level).toBe(DegradationLevel.Level4_FullNative);
+    manager.reportHealthy('symbolIndex');
+    expect(manager.level).toBe(DegradationLevel.Full);
 
     manager.reportFailed('sona');
-    expect(manager.level).toBe(DegradationLevel.Level3_PartialNative);
+    expect(manager.level).toBe(DegradationLevel.Learning);
 
     manager.reportHealthy('sona');
-    expect(manager.level).toBe(DegradationLevel.Level4_FullNative);
+    expect(manager.level).toBe(DegradationLevel.Full);
+  });
+
+  it('degrades to Static when routing accuracy < 0.6 (K34)', () => {
+    const manager = new HealthManager();
+    manager.registerComponent('sona');
+    manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
+
+    manager.reportHealthy('sona');
+    manager.reportHealthy('router');
+    manager.reportHealthy('symbolIndex');
+    expect(manager.level).toBe(DegradationLevel.Full);
+
+    manager.updateRoutingAccuracy(0.5);
+    expect(manager.level).toBe(DegradationLevel.Static);
+  });
+
+  it('degrades to Static when embeddings invalid', () => {
+    const manager = new HealthManager();
+    manager.registerComponent('sona');
+    manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
+
+    manager.reportHealthy('sona');
+    manager.reportHealthy('router');
+    manager.reportHealthy('symbolIndex');
+
+    manager.updateEmbeddingsValid(false);
+    expect(manager.level).toBe(DegradationLevel.Static);
+  });
+
+  it('degrades to Minimal when symbolIndex down and router fails', () => {
+    const manager = new HealthManager();
+    manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
+
+    manager.reportFailed('router');
+    manager.reportFailed('symbolIndex');
+    expect(manager.level).toBe(DegradationLevel.Minimal);
+  });
+
+  it('getComponentHealth returns ComponentHealth interface', () => {
+    const manager = new HealthManager();
+    manager.registerComponent('sona');
+    manager.registerComponent('router');
+    manager.registerComponent('symbolIndex');
+
+    manager.reportHealthy('router');
+    manager.updateRoutingAccuracy(0.75);
+    manager.updateEmbeddingsValid(true);
+
+    const health = manager.getComponentHealth();
+    expect(health.router).toBe('up');
+    expect(health.sona).toBe('down');
+    expect(health.routingAccuracy).toBe(0.75);
+    expect(health.embeddingsValid).toBe(true);
+  });
+});
+
+describe('computeLevel (ADR-007 spec compliance)', () => {
+  it('Full when all components up and accuracy >= 0.6', () => {
+    expect(computeLevel({ sona: 'up', router: 'up', symbolIndex: 'up', routingAccuracy: 0.8, embeddingsValid: true }))
+      .toBe(DegradationLevel.Full);
+  });
+
+  it('Static when router down and symbolIndex up', () => {
+    expect(computeLevel({ sona: 'up', router: 'down', symbolIndex: 'up', routingAccuracy: 1, embeddingsValid: true }))
+      .toBe(DegradationLevel.Static);
+  });
+
+  it('Static when embeddings invalid', () => {
+    expect(computeLevel({ sona: 'up', router: 'up', symbolIndex: 'up', routingAccuracy: 1, embeddingsValid: false }))
+      .toBe(DegradationLevel.Static);
+  });
+
+  it('Static when accuracy < 0.6', () => {
+    expect(computeLevel({ sona: 'up', router: 'up', symbolIndex: 'up', routingAccuracy: 0.5, embeddingsValid: true }))
+      .toBe(DegradationLevel.Static);
+  });
+
+  it('Learning when sona down but router and symbolIndex up', () => {
+    expect(computeLevel({ sona: 'down', router: 'up', symbolIndex: 'up', routingAccuracy: 0.8, embeddingsValid: true }))
+      .toBe(DegradationLevel.Learning);
+  });
+
+  it('Minimal when symbolIndex down', () => {
+    expect(computeLevel({ sona: 'up', router: 'up', symbolIndex: 'down', routingAccuracy: 0.8, embeddingsValid: true }))
+      .toBe(DegradationLevel.Minimal);
   });
 });

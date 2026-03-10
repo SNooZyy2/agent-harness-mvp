@@ -1,8 +1,9 @@
 /**
- * CircuitBreaker — per-component failure detection (ADR-007 Part 2).
+ * CircuitBreaker — per-component failure detection (ADR-007 Part 1).
  *
  * States: closed → open → half-open → closed
  * Config: 5 failures/60s → open, 30s reset, 3 successes → close
+ * Half-open allows only 10% of requests as probes (ADR-007 §K33).
  */
 
 type BreakerState = 'closed' | 'open' | 'half-open';
@@ -11,6 +12,7 @@ const FAILURE_THRESHOLD = 5;
 const FAILURE_WINDOW_MS = 60_000;
 const RESET_TIMEOUT_MS = 30_000;
 const SUCCESS_THRESHOLD = 3;
+const HALF_OPEN_REQUEST_PERCENTAGE = 0.1;
 
 export class CircuitBreaker {
   readonly name: string;
@@ -18,6 +20,7 @@ export class CircuitBreaker {
   private failures: number[] = [];
   private halfOpenSuccesses = 0;
   private openedAt = 0;
+  private halfOpenRequestCount = 0;
 
   constructor(name: string) {
     this.name = name;
@@ -33,13 +36,15 @@ export class CircuitBreaker {
       if (elapsed >= RESET_TIMEOUT_MS) {
         this._state = 'half-open';
         this.halfOpenSuccesses = 0;
+        this.halfOpenRequestCount = 0;
         return true;
       }
       return false;
     }
 
-    // half-open: allow probe requests
-    return true;
+    // half-open: allow only 10% of requests as probes (ADR-007)
+    this.halfOpenRequestCount++;
+    return Math.random() < HALF_OPEN_REQUEST_PERCENTAGE || this.halfOpenRequestCount <= 1;
   }
 
   recordSuccess(): void {

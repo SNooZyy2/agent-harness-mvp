@@ -38,7 +38,7 @@ export class NativeAccelerator {
     router: null, sona: null, core: null, attention: null,
     gnn: null, graphNode: null, ruvllm: null, rvfWasm: null,
   };
-  private _level: DegradationLevel = DegradationLevel.Level1_Fallback;
+  private _level: DegradationLevel = DegradationLevel.Minimal;
   private _initialized = false;
 
   get level(): DegradationLevel { return this._level; }
@@ -69,10 +69,10 @@ export class NativeAccelerator {
   }
 
   private computeLevel(nativeCount: number): DegradationLevel {
-    if (nativeCount === 8) return DegradationLevel.Level4_FullNative;
-    if (nativeCount >= 4) return DegradationLevel.Level3_PartialNative;
-    if (nativeCount >= 1) return DegradationLevel.Level2_JsFallback;
-    return DegradationLevel.Level1_Fallback;
+    if (nativeCount === 8) return DegradationLevel.Full;
+    if (nativeCount >= 4) return DegradationLevel.Learning;
+    if (nativeCount >= 1) return DegradationLevel.Static;
+    return DegradationLevel.Minimal;
   }
 
   getCapabilities(): ReadonlyArray<NativeCapability> {

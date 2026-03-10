@@ -3,14 +3,23 @@
  * All public interfaces live here or in co-located .types.ts files.
  */
 
-// --- Degradation Levels (ADR-007) ---
+// --- Degradation Levels (ADR-007 Part 1) ---
 
 export enum DegradationLevel {
-  Level0_Dead = 0,        // Sidecar unreachable — raw Claude Code
-  Level1_Fallback = 1,    // All native failed — keyword routing only
-  Level2_JsFallback = 2,  // JS fallbacks active, no native
-  Level3_PartialNative = 3, // Some native modules loaded
-  Level4_FullNative = 4,  // All 8 @ruvector packages loaded
+  Bypass = 0,    // Level 0: Sidecar dead — raw Claude Code
+  Minimal = 1,   // Level 1: Hardcoded routes + file-path context
+  Static = 2,    // Level 2: Hardcoded routes + SymbolIndex
+  Learning = 3,  // Level 3: Router + SymbolIndex (SONA down)
+  Full = 4,      // Level 4: SONA + Router + SymbolIndex + Sidecar
+}
+
+// ADR-007 Part 1: ComponentHealth interface for level computation
+export interface ComponentHealth {
+  readonly sona: 'up' | 'degraded' | 'down';
+  readonly router: 'up' | 'degraded' | 'down';
+  readonly symbolIndex: 'up' | 'degraded' | 'down';
+  readonly routingAccuracy: number;
+  readonly embeddingsValid: boolean;
 }
 
 // --- Sidecar State ---

@@ -171,18 +171,23 @@ describe('sidecar round-trip integration (cross-module wiring)', () => {
     expect(Array.isArray(body.droppedPriorities)).toBe(true);
   });
 
-  it('learned priors change subsequent /route response after 10+ divergences', async () => {
-    // Seed 10 divergences for taskCategory "security" where Claude overrides to opus
-    // (prior update triggers every 10 divergences, needs 20 observations for adjustment)
-    // We need 20 divergences total, but trigger check at every 10th
-    for (let i = 0; i < 20; i++) {
+  it('learned priors change subsequent /route response after 20+ divergences per-category', async () => {
+    // Seed 20+ divergences for taskCategory "security" where Claude overrides to opus
+    // (prior update triggers every 20 per-category divergences per ADR-004)
+    // Each request uses unique sessionId to avoid event dedup
+    // Include findings data so quality > 0 (needed for qualityDelta check)
+    for (let i = 0; i < 21; i++) {
       await request(port, 'POST', '/learn', {
         taskDescription: `security task ${i}`,
         model: 'claude-opus-4-6',
         outcome: 'success',
-        sessionId: 1,
+        sessionId: 100 + i,
         recommendedModel: 'claude-sonnet-4-6',
         taskCategory: 'security',
+        findingsCount: 3,
+        linesAnalyzed: 100,
+        totalLines: 200,
+        hasHighSeverity: true,
       });
     }
 

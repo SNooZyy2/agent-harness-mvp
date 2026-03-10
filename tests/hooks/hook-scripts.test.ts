@@ -116,7 +116,7 @@ describe('post-task.sh hook script', () => {
     const input = JSON.stringify({
       tool_name: 'Task',
       tool_input: { description: 'analyze auth module' },
-      tool_result: { outcome: 'success' },
+      tool_result: { outcome: 'success', model: 'claude-sonnet-4-6' },
     });
 
     await runScript(
