@@ -68,7 +68,7 @@ describe('computeQuality', () => {
     expect(q).toBeGreaterThanOrEqual(0);
   });
 
-  it('uses default depth of 0.5 when totalLines not provided', () => {
+  it('uses default depth of 0 when totalLines not provided (ADR-003)', () => {
     const q = computeQuality({
       sessionId: 1,
       taskDescription: 'test',
@@ -76,8 +76,8 @@ describe('computeQuality', () => {
       outcome: 'success',
       findingsCount: 3,
     });
-    // 0.5*1 + 0.3*0.5 + 0.2*0 = 0.65
-    expect(q).toBe(0.65);
+    // 0.5*1 + 0.3*0 + 0.2*0 = 0.5
+    expect(q).toBe(0.5);
   });
 });
 
@@ -139,6 +139,9 @@ describe('TrajectoryRecorder', () => {
     expect(decision.diverged).toBe(1);
     expect(decision.recommended_model).toBe('claude-sonnet-4-6');
     expect(decision.actual_model).toBe('claude-opus-4-6');
+    // M1: quality column persisted in routing_decisions (ADR-003)
+    expect(decision.quality).toBeGreaterThanOrEqual(0);
+    expect(decision.quality).toBeLessThanOrEqual(1);
 
     // Verify routing_divergences table
     const divergence = harnessDb.db.prepare(

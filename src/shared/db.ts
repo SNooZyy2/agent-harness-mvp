@@ -15,13 +15,15 @@ CREATE TABLE IF NOT EXISTS sona_trajectories (
   model TEXT NOT NULL,
   quality REAL NOT NULL CHECK(quality >= 0.0 AND quality <= 1.0),
   outcome TEXT NOT NULL DEFAULT 'success',
+  source TEXT NOT NULL DEFAULT 'live',
   duration_ms INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- ADR-003: Pattern clustering state
 CREATE TABLE IF NOT EXISTS sona_patterns (
-  pattern_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pattern_id INTEGER NOT NULL UNIQUE,
   centroid BLOB NOT NULL,
   member_count INTEGER NOT NULL DEFAULT 0,
   avg_quality REAL,
@@ -31,17 +33,18 @@ CREATE TABLE IF NOT EXISTS sona_patterns (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- ADR-003: Routing decisions for divergence tracking
+-- ADR-003: Routing decisions for divergence tracking (includes quality for audit/replay)
 CREATE TABLE IF NOT EXISTS routing_decisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   trajectory_id INTEGER REFERENCES sona_trajectories(trajectory_id),
   session_id INTEGER,
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,
+  quality REAL,
   confidence REAL NOT NULL,
   basis TEXT NOT NULL DEFAULT 'fallback',
   diverged INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  timestamp INTEGER NOT NULL
 );
 
 -- ADR-003: EWC state (single-row)
@@ -57,7 +60,7 @@ CREATE TABLE IF NOT EXISTS ewc_state (
 CREATE TABLE IF NOT EXISTS routing_divergences (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id INTEGER,
-  task_category TEXT,
+  task_category TEXT NOT NULL DEFAULT '',
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,
   outcome TEXT,
@@ -89,6 +92,10 @@ CREATE TABLE IF NOT EXISTS metadata (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- ADR-005: Indexes on harness_metrics for efficient querying
+CREATE INDEX IF NOT EXISTS idx_metrics_session ON harness_metrics(session_id);
+CREATE INDEX IF NOT EXISTS idx_metrics_name ON harness_metrics(metric_name);
 `;
 
 export function openHarnessDb(dbPath: string): HarnessDb {

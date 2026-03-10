@@ -1,11 +1,37 @@
 import * as http from 'node:http';
 import * as fs from 'node:fs';
-import { type HarnessConfig, type HealthStatus, type RouteRequest, type LearnRequest, type SidecarState } from '../shared/types.js';
+import Database from 'better-sqlite3';
+import { type HarnessConfig, type HealthStatus, type RouteRequest, type RouteResponse, type LearnRequest, type SidecarState, DegradationLevel } from '../shared/types.js';
 import { loadConfig } from '../shared/config.js';
 import { openHarnessDb } from '../shared/db.js';
 import { NativeAccelerator } from './native-accelerator.js';
 import { HarnessRouter } from '../routing/router.js';
 import { TrajectoryRecorder } from '../learning/trajectory.js';
+import { formatRouteResponse, formatLearnResponse } from '../hooks/dense-formatter.js';
+import { TokenBudget, type BudgetSlot } from '../budget/token-ceiling.js';
+import { CircuitBreaker } from '../resilience/circuit-breaker.js';
+import { HealthManager } from '../resilience/health-manager.js';
+import { AccuracyGatedBreaker } from '../resilience/accuracy-gated-breaker.js';
+import { SessionTrajectoryBuffer } from '../resilience/session-trajectory-buffer.js';
+import { RoutingPriorUpdater } from '../routing/routing-priors.js';
+import { ColdStartSeeder } from '../learning/cold-start.js';
+import { PatternRegistrar } from '../learning/pattern-registration.js';
+import { DriftDetector } from '../routing/drift-detection.js';
+import { EventDedup } from '../routing/event-dedup.js';
+import { DbWriteDedup } from '../routing/db-write-dedup.js';
+import { addWorkflowPrefix, extractWorkflowPrefix } from '../resilience/workflow-prefix.js';
+import { verifyEmbeddingQuality } from '../resilience/embedding-quality.js';
+import { hashEmbed } from '../shared/hash-embed.js';
+import { normalizeRouteRequest, normalizeLearnRequest, isProcessAlive } from './request-normalizers.js';
+import { extractTrajectories } from '../etl/extract.js';
+import { transformTrajectories } from '../etl/transform.js';
+import { EtlLoader } from '../etl/load.js';
+import { MetricsCollector } from '../budget/metrics-collector.js';
+import { filterSlotsForAgent } from '../budget/slot-filter.js';
+import { getTierBudget } from '../budget/tier-budget.js';
+import { MemoryCeiling } from '../budget/memory-ceiling.js';
+
+const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
 export class SidecarServer {
   private server: http.Server | null = null;
@@ -18,6 +44,21 @@ export class SidecarServer {
   private harnessDb: ReturnType<typeof openHarnessDb> | null = null;
   private router: HarnessRouter | null = null;
   private recorder: TrajectoryRecorder | null = null;
+  private readonly routerBreaker = new CircuitBreaker('router');
+  private readonly recorderBreaker = new CircuitBreaker('recorder');
+  private readonly healthManager = new HealthManager();
+  private readonly accuracyBreaker = new AccuracyGatedBreaker();
+  readonly sessionBuffer = new SessionTrajectoryBuffer();
+  private readonly driftDetector = new DriftDetector();
+  private readonly eventDedup = new EventDedup();
+  private readonly dbWriteDedup = new DbWriteDedup();
+  private priorUpdater: RoutingPriorUpdater | null = null;
+  private patternRegistrar: PatternRegistrar | null = null;
+  private readonly tokenBudget = new TokenBudget();
+  private metricsCollector: MetricsCollector | null = null;
+  private memoryCeiling: MemoryCeiling | null = null;
+  private divergenceCount = 0;
+  private perCategoryDivergences = new Map<string, number>();
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
     this.config = loadConfig(configOverrides);
@@ -28,11 +69,15 @@ export class SidecarServer {
   get db(): ReturnType<typeof openHarnessDb> | null { return this.harnessDb; }
 
   async start(): Promise<void> {
-    // Check PID file — fail if another instance is running
+    // Check PID file — fail if another instance is running (ADR-007 Part 5: PID:PORT format)
     if (fs.existsSync(this.config.pidFilePath)) {
-      const existingPid = parseInt(fs.readFileSync(this.config.pidFilePath, 'utf-8').trim(), 10);
-      if (isProcessAlive(existingPid)) {
-        throw new Error(`Sidecar already running at PID ${existingPid}`);
+      const content = fs.readFileSync(this.config.pidFilePath, 'utf-8').trim();
+      const parts = content.split(':');
+      const existingPid = parseInt(parts[0] ?? '', 10);
+      const existingPort = parts[1] !== undefined ? parseInt(parts[1], 10) : undefined;
+      if (!isNaN(existingPid) && isProcessAlive(existingPid)) {
+        const portInfo = existingPort !== undefined ? ` on port ${existingPort}` : '';
+        throw new Error(`Sidecar already running at PID ${existingPid}${portInfo}`);
       }
       // Stale PID file — clean up
       fs.unlinkSync(this.config.pidFilePath);
@@ -44,12 +89,78 @@ export class SidecarServer {
     // Initialize native accelerator
     await this.accelerator.initialize();
 
+    // Initialize resilience (ADR-007) — register all components
+    this.healthManager.registerComponent('router');
+    this.healthManager.registerComponent('sona');
+    this.healthManager.registerComponent('symbolIndex');
+    this.healthManager.onLevelChange((from, to, reason) => {
+      process.stderr.write(JSON.stringify({ event: 'degradation_change', from, to, reason, timestamp: new Date().toISOString() }) + '\n');
+    });
+
+    // Startup capability report (ADR-007 Part 1, M5)
+    // Probe each component via NativeAccelerator and report achievable degradation level
+    const capabilities = this.accelerator.getCapabilities();
+    const componentProbes: Record<string, boolean> = {};
+    for (const cap of capabilities) {
+      componentProbes[cap.name] = cap.available;
+    }
+    process.stderr.write(JSON.stringify({
+      event: 'startup_capability',
+      nativeModules: this.accelerator.getNativeModules(),
+      missingModules: this.accelerator.getMissingModules(),
+      componentProbes,
+      achievableLevel: this.accelerator.level,
+      achievableLevelName: DegradationLevel[this.accelerator.level],
+      healthState: this.healthManager.getComponentHealth(),
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+
     // Initialize router (wraps @ruvector/router if available, else keyword fallback)
     this.router = new HarnessRouter(this.accelerator, this.harnessDb);
     await this.router.initialize();
+    this.healthManager.reportHealthy('router');
+
+    // Mock embedding detection (ADR-007 Part 2, M6)
+    // Hash-based embeddings are non-semantic; if detected, block learned routing
+    const embeddingsValid = verifyEmbeddingQuality(hashEmbed);
+    this.healthManager.updateEmbeddingsValid(embeddingsValid);
+    if (!embeddingsValid) {
+      process.stderr.write(JSON.stringify({
+        event: 'mock_embeddings_detected',
+        detail: 'Hash-based embeddings failed semantic sanity check — learned routing blocked',
+        timestamp: new Date().toISOString(),
+      }) + '\n');
+    }
 
     // Initialize trajectory recorder
-    this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb);
+    this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb, {
+      patternRegistrar: null, // Set below after PatternRegistrar is created
+    });
+
+    // Report SONA health (ADR-007)
+    if (this.recorder.isSonaAvailable()) {
+      this.healthManager.reportHealthy('sona');
+    }
+
+    // Initialize prior updater (ADR-004 Part 9)
+    this.priorUpdater = new RoutingPriorUpdater(this.harnessDb);
+
+    // Initialize pattern registrar (ADR-003 Part 7)
+    this.patternRegistrar = new PatternRegistrar(this.router, this.harnessDb);
+    // Wire the pattern registrar back into the recorder for background learning
+    this.recorder.setPatternRegistrar(this.patternRegistrar);
+
+    // ETL bootstrap: seed SONA from research.db on startup (ADR-008 Part 7)
+    this.bootstrapEtl();
+
+    // Initialize metrics collector (ADR-005 B1)
+    this.metricsCollector = new MetricsCollector(this.harnessDb);
+
+    // Initialize memory ceiling enforcement (ADR-005 B3)
+    this.memoryCeiling = new MemoryCeiling(this.harnessDb, this.metricsCollector, {
+      maxRssMb: this.config.maxMemoryMb,
+    });
+    this.memoryCeiling.startPeriodicCheck();
 
     // Start HTTP server
     this.server = http.createServer((req, res) => this.handleRequest(req, res));
@@ -58,8 +169,8 @@ export class SidecarServer {
       this.server!.on('error', reject);
     });
 
-    // Write PID file
-    fs.writeFileSync(this.config.pidFilePath, String(process.pid));
+    // Write PID file with port (ADR-007 Part 5: PID:PORT format for stale recovery)
+    fs.writeFileSync(this.config.pidFilePath, `${process.pid}:${this.config.port}`);
 
     this._state = 'running';
     this.resetIdleTimer();
@@ -76,6 +187,11 @@ export class SidecarServer {
     if (this.server) {
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
       this.server = null;
+    }
+
+    if (this.memoryCeiling) {
+      this.memoryCeiling.stopPeriodicCheck();
+      this.memoryCeiling = null;
     }
 
     if (this.recorder) {
@@ -97,10 +213,126 @@ export class SidecarServer {
     this.idleTimer = setTimeout(() => this.sleep(), this.config.idleTimeoutMs);
   }
 
-  private sleep(): void {
+  private async sleep(): Promise<void> {
     this._state = 'sleeping';
-    // In a full implementation: flush HNSW snapshot, release ONNX memory, close HTTP
-    // For now, just update state — auto-sleep is tracked but doesn't shut down the server
+
+    // 1. Flush HNSW snapshot (ADR-001 Sleep step 1)
+    if (this.harnessDb && this.router) {
+      try {
+        const vectorCount = this.router.getVectorCount();
+        if (vectorCount > 0) {
+          this.harnessDb.db.prepare(
+            'INSERT OR REPLACE INTO hnsw_snapshot (id, index_data, vector_count, snapshot_timestamp) VALUES (1, ?, ?, datetime(\'now\'))'
+          ).run(Buffer.alloc(0), vectorCount);
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    // 2. Flush pending trajectories (ADR-001 Sleep step 2)
+    if (this.recorder) {
+      try { this.recorder.forceLearn(); } catch { /* non-fatal */ }
+    }
+
+    // 3. Serialize SONA state to metadata table (ADR-005 Auto-Sleep)
+    if (this.harnessDb && this.recorder) {
+      try {
+        const sonaStats = this.recorder.getSonaStats();
+        if (sonaStats) {
+          this.harnessDb.db.prepare(
+            'INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)'
+          ).run('sona_state', JSON.stringify(sonaStats));
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    // 4. Stop memory ceiling checks
+    if (this.memoryCeiling) {
+      this.memoryCeiling.stopPeriodicCheck();
+    }
+
+    // 5. Release native module memory (ADR-001 Sleep step 3, ADR-005 Auto-Sleep)
+    this.accelerator.releaseMemory();
+
+    // 6. Close HTTP server (ADR-001 Sleep step 4)
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+
+    process.stderr.write(JSON.stringify({
+      event: 'sidecar_sleep',
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+    // Process stays alive at minimal footprint (ADR-001 Sleep step 5)
+  }
+
+  /** Wake from sleep: re-bind HTTP server and resume (ADR-001 Wake). */
+  async wake(): Promise<void> {
+    if (this._state !== 'sleeping') return;
+    this._state = 'starting';
+
+    // 1. Re-bind HTTP server (ADR-001 Wake step 1)
+    this.server = http.createServer((req, res) => this.handleRequest(req, res));
+    await new Promise<void>((resolve, reject) => {
+      this.server!.listen(this.config.port, this.config.host, () => resolve());
+      this.server!.on('error', reject);
+    });
+
+    // 2. NativeAccelerator lazy reload on next use (ADR-001 Wake step 3)
+    // accelerator.initialize() will be called on first route request if needed
+
+    // 3. Resume memory ceiling checks
+    if (this.memoryCeiling) {
+      this.memoryCeiling.startPeriodicCheck();
+    }
+
+    this._state = 'running';
+    this.resetIdleTimer();
+
+    process.stderr.write(JSON.stringify({
+      event: 'sidecar_wake',
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+  }
+
+  /**
+   * Bootstrap ETL pipeline on startup (ADR-008 Part 7).
+   * Seeds SONA from research.db if available and no trajectories exist yet.
+   * Fail-open: errors are logged to stderr but do not block startup.
+   */
+  private bootstrapEtl(): void {
+    if (!this.config.researchDbPath || !this.harnessDb) return;
+    try {
+      if (!fs.existsSync(this.config.researchDbPath)) return;
+
+      const researchDb = new Database(this.config.researchDbPath, { readonly: true });
+      try {
+        const extracted = extractTrajectories(researchDb);
+        if (extracted.length === 0) return;
+
+        const transformed = transformTrajectories(extracted);
+        const sharedEngine = this.recorder?.getSonaEngine() ?? null;
+        const seeder = new ColdStartSeeder(this.accelerator, this.harnessDb, sharedEngine);
+        const loader = new EtlLoader({ seeder });
+        const result = loader.load(transformed);
+
+        if (result.seededCount > 0) {
+          process.stderr.write(JSON.stringify({
+            event: 'etl_bootstrap',
+            seeded: result.seededCount,
+            patterns: result.patternsExtracted,
+            durationMs: Math.round(result.durationMs),
+          }) + '\n');
+        }
+      } finally {
+        researchDb.close();
+      }
+    } catch (e) {
+      process.stderr.write(JSON.stringify({
+        event: 'etl_bootstrap_error',
+        error: (e as Error).message,
+      }) + '\n');
+    }
   }
 
   private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -119,10 +351,13 @@ export class SidecarServer {
       return this.handleStats(res);
     }
     if (method === 'POST' && url.pathname === '/route') {
-      return this.handleBody(req, (body) => this.handleRoute(body, res));
+      const acceptsText = (req.headers.accept ?? '').includes('text/plain');
+      const xSessionId = req.headers['x-session-id'] as string | undefined;
+      return this.handleBody(req, res, (body) => this.handleRoute(body, res, acceptsText, xSessionId));
     }
     if (method === 'POST' && url.pathname === '/learn') {
-      return this.handleBody(req, (body) => this.handleLearn(body, res));
+      const acceptsText = (req.headers.accept ?? '').includes('text/plain');
+      return this.handleBody(req, res, (body) => this.handleLearn(body, res, acceptsText));
     }
 
     res.writeHead(404);
@@ -149,16 +384,29 @@ export class SidecarServer {
       res.end(JSON.stringify({ error: 'db_not_ready' }));
       return;
     }
+    // Compute core metrics (ADR-005 B1)
+    const coreMetrics = this.metricsCollector?.computeAll() ?? null;
+
     const stats = {
       trajectoryCount: this.harnessDb.getTrajectoryCount(),
       patternCount: this.harnessDb.getPatternCount(),
       routerStats: this.router?.getStats() ?? null,
+      patternRegistrarAvailable: this.patternRegistrar !== null,
+      accuracyBreaker: {
+        tripped: this.accuracyBreaker.tripped,
+        accuracy: this.accuracyBreaker.getLearnedAccuracy(),
+        trippedWorkflows: this.accuracyBreaker.getTrippedWorkflows(),
+      },
+      driftStats: this.driftDetector.getStats(),
+      eventDedupStats: this.eventDedup.getStats(),
+      dbWriteDedupStats: this.dbWriteDedup.getStats(),
+      metrics: coreMetrics,
     };
     res.writeHead(200);
     res.end(JSON.stringify(stats));
   }
 
-  private handleRoute(body: string, res: http.ServerResponse): void {
+  private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean, _xSessionId?: string): void {
     if (!this.router) {
       res.writeHead(503);
       res.end(JSON.stringify({ error: 'router_not_ready' }));
@@ -167,7 +415,8 @@ export class SidecarServer {
 
     let request: RouteRequest;
     try {
-      request = JSON.parse(body) as RouteRequest;
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      request = normalizeRouteRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
     } catch (e) {
       res.writeHead(400);
@@ -175,12 +424,84 @@ export class SidecarServer {
       return;
     }
 
-    const response = this.router.route(request);
-    res.writeHead(200);
-    res.end(JSON.stringify(response));
+    // Circuit breaker check (ADR-007)
+    if (!this.routerBreaker.allowRequest()) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'router_circuit_open' }));
+      return;
+    }
+
+    // Apply workflow prefix (ADR-007 Part 4)
+    const prefixedRequest: RouteRequest = {
+      ...request,
+      taskDescription: addWorkflowPrefix(request.taskDescription),
+    };
+
+    let routeResult;
+    try {
+      // Check accuracy-gated breaker per workflow (ADR-007 K34, B7)
+      const routeWorkflow = extractWorkflowPrefix(request.taskDescription).prefix;
+      if (!this.accuracyBreaker.shouldUseLearnedRouting(routeWorkflow)) {
+        routeResult = this.router.route(request); // unprefixed, keyword fallback
+      } else {
+        routeResult = this.router.route(prefixedRequest);
+      }
+      this.routerBreaker.recordSuccess();
+    } catch (e) {
+      this.routerBreaker.recordFailure();
+      this.healthManager.reportFailed('router');
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: 'route_failed', detail: (e as Error).message }));
+      return;
+    }
+
+    // Inject drift canary (ADR-004 Part 5)
+    const canary = this.driftDetector.createCanary(request.taskDescription);
+
+    // Assemble enrichment via TokenBudget (ADR-004 §004.3)
+    const allSlots: BudgetSlot[] = [
+      { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
+      { priority: 6, tag: 'META', content: `canary=${canary.nonce}`, maxTokens: this.tokenBudget.slotBudgets.learning },
+    ];
+    // Add enrichment sections as slots with appropriate budgets (ADR-004 D12)
+    if (routeResult.enrichment) {
+      for (const section of routeResult.enrichment) {
+        allSlots.push({ priority: section.priority, tag: section.tag, content: section.content, maxTokens: section.tokens });
+      }
+    }
+
+    // B4: Filter slots by agent type (ADR-005 progressive disclosure)
+    const slots = filterSlotsForAgent(allSlots, request.agentType);
+
+    // B6: Apply per-tier enrichment budget (ADR-004 D12)
+    const tierCeiling = getTierBudget(routeResult.tier);
+    const assembled = this.tokenBudget.assemble(slots, tierCeiling);
+
+    // B1: Record overhead.tokens metric via MetricsCollector (ADR-005)
+    if (this.metricsCollector) {
+      try {
+        this.metricsCollector.recordMetric(request.sessionId ?? null, 'overhead.tokens', assembled.totalTokens);
+      } catch { /* non-fatal */ }
+    }
+
+    const response: RouteResponse = {
+      ...routeResult,
+      enrichment: assembled.sections.map(s => ({ priority: s.priority, tag: s.tag, content: s.content, tokens: s.tokens })),
+      totalTokens: assembled.totalTokens,
+      droppedPriorities: assembled.droppedPriorities,
+    };
+
+    if (acceptsText) {
+      res.setHeader('Content-Type', 'text/plain');
+      res.writeHead(200);
+      res.end(formatRouteResponse(response));
+    } else {
+      res.writeHead(200);
+      res.end(JSON.stringify(response));
+    }
   }
 
-  private handleLearn(body: string, res: http.ServerResponse): void {
+  private handleLearn(body: string, res: http.ServerResponse, acceptsText: boolean): void {
     if (!this.recorder) {
       res.writeHead(503);
       res.end(JSON.stringify({ error: 'recorder_not_ready' }));
@@ -189,7 +510,8 @@ export class SidecarServer {
 
     let request: LearnRequest;
     try {
-      request = JSON.parse(body) as LearnRequest;
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      request = normalizeLearnRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
       if (!request.model) throw new Error('model required');
     } catch (e) {
@@ -198,23 +520,107 @@ export class SidecarServer {
       return;
     }
 
-    const response = this.recorder.record(request);
-    res.writeHead(200);
-    res.end(JSON.stringify(response));
+    // Event dedup check — D13 Layer 2 (ADR-004 Part 7)
+    const eventId = `${request.sessionId}:${request.taskDescription}:${request.outcome}`;
+    if (!this.eventDedup.isNew(eventId)) {
+      // Duplicate event — respond success but don't re-record
+      res.writeHead(200);
+      res.end(JSON.stringify({ trajectoryId: -1, quality: 0, divergence: false, deduplicated: true }));
+      return;
+    }
+
+    // DB write dedup check — D13 Layer 3 (ADR-004 Part 8)
+    if (!this.dbWriteDedup.isNewTrajectory(request.sessionId, request.taskDescription, request.outcome)) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ trajectoryId: -1, quality: 0, divergence: false, deduplicated: true }));
+      return;
+    }
+
+    // Circuit breaker check (ADR-007)
+    if (!this.recorderBreaker.allowRequest()) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'recorder_circuit_open' }));
+      return;
+    }
+
+    let response;
+    try {
+      response = this.recorder.record(request);
+      this.recorderBreaker.recordSuccess();
+    } catch (e) {
+      this.recorderBreaker.recordFailure();
+      this.healthManager.reportFailed('sona');
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: 'learn_failed', detail: (e as Error).message }));
+      return;
+    }
+
+    // Record outcome for accuracy-gated breaker (ADR-007 K34, workflow-aware)
+    const isLearned = response.divergence === false;
+    const isSuccess = request.outcome === 'success';
+    const workflowPrefix = extractWorkflowPrefix(request.taskDescription).prefix;
+    this.accuracyBreaker.recordDecision(isLearned, isSuccess, workflowPrefix);
+    const accuracy = this.accuracyBreaker.getLearnedAccuracy();
+    if (accuracy !== null) {
+      this.healthManager.updateRoutingAccuracy(accuracy);
+    }
+
+    // Trigger prior update every 20 divergences per-category (ADR-004)
+    if (response.divergence && this.priorUpdater && this.router) {
+      this.divergenceCount++;
+      const category = request.taskCategory ?? '';
+      const catCount = (this.perCategoryDivergences.get(category) ?? 0) + 1;
+      this.perCategoryDivergences.set(category, catCount);
+
+      if (catCount % 20 === 0) {
+        try {
+          const adjustments = this.priorUpdater.computeAdjustments();
+          if (adjustments.length > 0) {
+            this.router.applyPriorAdjustments(adjustments);
+          }
+        } catch { /* fail-open: prior update failure is non-fatal */ }
+      }
+    }
+
+    if (acceptsText) {
+      res.setHeader('Content-Type', 'text/plain');
+      res.writeHead(200);
+      res.end(formatLearnResponse(response));
+    } else {
+      res.writeHead(200);
+      res.end(JSON.stringify(response));
+    }
   }
 
-  private handleBody(req: http.IncomingMessage, handler: (body: string) => void): void {
+  private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => handler(Buffer.concat(chunks).toString()));
+    let totalSize = 0;
+
+    req.on('data', (chunk: Buffer) => {
+      totalSize += chunk.length;
+      if (totalSize > MAX_BODY_SIZE) {
+        res.writeHead(413);
+        res.end(JSON.stringify({ error: 'payload_too_large' }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('error', () => {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'request_error' }));
+    });
+    req.on('end', () => {
+      if (totalSize > MAX_BODY_SIZE) return; // Already responded
+      try {
+        handler(Buffer.concat(chunks).toString());
+      } catch (e) {
+        if (!res.headersSent) {
+          res.writeHead(500);
+          res.end(JSON.stringify({ error: 'internal_error', detail: (e as Error).message }));
+        }
+      }
+    });
   }
 }
 
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}

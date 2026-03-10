@@ -1,0 +1,46 @@
+import * as path from 'node:path';
+
+interface HookEntry {
+  readonly matcher: string;
+  readonly type: 'command';
+  readonly command: string;
+  readonly timeout: number;
+}
+
+interface HooksConfig {
+  readonly hooks: {
+    readonly PreToolUse: readonly HookEntry[];
+    readonly PostToolUse: readonly HookEntry[];
+  };
+}
+
+/**
+ * Generate Claude Code hooks.json configuration for ADR-1 scope (2 hooks).
+ * Uses $HARNESS_DIR variable in paths so hooks.json is portable (ADR-002 m4).
+ */
+export function generateHooksConfig(harnessDir?: string): HooksConfig {
+  const dirRef = harnessDir
+    ? path.join(harnessDir, 'scripts', 'hooks')
+    : '$HARNESS_DIR/scripts/hooks';
+
+  return {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: '^Task$',
+          type: 'command',
+          command: `${dirRef}/pre-task.sh`,
+          timeout: 2000,
+        },
+      ],
+      PostToolUse: [
+        {
+          matcher: '^Task$',
+          type: 'command',
+          command: `${dirRef}/post-task.sh`,
+          timeout: 2000,
+        },
+      ],
+    },
+  };
+}

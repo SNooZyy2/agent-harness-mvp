@@ -1,5 +1,7 @@
 import type { RouteRequest, RouteResponse, HarnessDb } from '../shared/types.js';
+import type { PriorAdjustment } from './routing-priors.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
+import { hashEmbed } from '../shared/hash-embed.js';
 
 /**
  * HarnessRouter — wraps @ruvector/router VectorDb for semantic routing.
@@ -46,7 +48,8 @@ interface RouterStats {
 export class HarnessRouter {
   private vectorDb: VectorDbLike | null = null;
   private readonly accelerator: NativeAccelerator;
-  private readonly harnessDb: HarnessDb;
+  readonly harnessDb: HarnessDb;
+  private readonly categoryOverrides = new Map<string, string>();
   private totalRoutes = 0;
   private nativeRoutes = 0;
   private fallbackRoutes = 0;
@@ -107,6 +110,21 @@ export class HarnessRouter {
 
   route(request: RouteRequest): RouteResponse {
     this.totalRoutes++;
+
+    // Check category overrides from prior adjustments (ADR-004 Part 9)
+    // Overrides are keyed by task_category (from divergence data), not agentType
+    const overrideKey = request.taskCategory ?? request.agentType;
+    if (overrideKey && this.categoryOverrides.has(overrideKey)) {
+      const overrideModel = this.categoryOverrides.get(overrideKey)!;
+      const tier = modelToTier(overrideModel);
+      this.nativeRoutes++;
+      return {
+        model: overrideModel,
+        confidence: 0.6,
+        reason: `prior-override:${overrideKey}`,
+        tier,
+      };
+    }
 
     // Try native HNSW routing first
     if (this.vectorDb) {
@@ -170,6 +188,37 @@ export class HarnessRouter {
     };
   }
 
+  /**
+   * Register a learned pattern centroid as a router intent vector (ADR-003 Part 7).
+   * Called by PatternRegistrar after SONA background learning extracts patterns.
+   */
+  addIntent(id: string, vector: Float32Array): boolean {
+    if (!this.vectorDb) return false;
+    try {
+      this.vectorDb.insert(id, vector);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Apply prior adjustments from RoutingPriorUpdater (ADR-004 Part 9).
+   * Stores category→model overrides used by route() to prefer Claude's chosen model
+   * when divergence data shows Claude outperforms the router for that category.
+   */
+  applyPriorAdjustments(adjustments: ReadonlyArray<PriorAdjustment>): void {
+    for (const adj of adjustments) {
+      if (adj.qualityDelta > 0) {
+        this.categoryOverrides.set(adj.category, adj.suggestedModel);
+      }
+    }
+  }
+
+  getVectorCount(): number {
+    return this.vectorDb?.count() ?? 0;
+  }
+
   getStats(): RouterStats {
     return {
       totalRoutes: this.totalRoutes,
@@ -195,37 +244,9 @@ function tierToModel(tier: 'haiku' | 'sonnet' | 'opus'): string {
   }
 }
 
-/**
- * Simple deterministic hash-based embedding for task descriptions.
- * Produces a 384-dim Float32Array from text via FNV-1a hash sliding window.
- * NOT semantic — purely for HNSW structural similarity.
- * Will be replaced by ONNX model embeddings when available.
- */
-function hashEmbed(text: string): Float32Array {
-  const dims = 384;
-  const vec = new Float32Array(dims);
-  const normalized = text.toLowerCase().trim();
-
-  // Generate embedding via character n-gram hashing
-  for (let i = 0; i < normalized.length; i++) {
-    // FNV-1a inspired hash for each position
-    let hash = 2166136261;
-    const end = Math.min(i + 5, normalized.length);
-    for (let j = i; j < end; j++) {
-      hash ^= normalized.charCodeAt(j);
-      hash = Math.imul(hash, 16777619);
-    }
-    const idx = Math.abs(hash) % dims;
-    vec[idx] += 1.0;
-  }
-
-  // L2 normalize
-  let norm = 0;
-  for (let i = 0; i < dims; i++) norm += vec[i]! * vec[i]!;
-  norm = Math.sqrt(norm);
-  if (norm > 0) {
-    for (let i = 0; i < dims; i++) vec[i]! /= norm;
-  }
-
-  return vec;
+function modelToTier(model: string): 'haiku' | 'sonnet' | 'opus' {
+  if (model.includes('opus')) return 'opus';
+  if (model.includes('haiku')) return 'haiku';
+  return 'sonnet';
 }
+

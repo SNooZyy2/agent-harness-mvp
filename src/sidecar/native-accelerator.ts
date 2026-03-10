@@ -38,11 +38,13 @@ export class NativeAccelerator {
     router: null, sona: null, core: null, attention: null,
     gnn: null, graphNode: null, ruvllm: null, rvfWasm: null,
   };
-  private _level: DegradationLevel = DegradationLevel.Level1_Fallback;
+  private _level: DegradationLevel = DegradationLevel.Minimal;
   private _initialized = false;
+  private _released = false;
 
   get level(): DegradationLevel { return this._level; }
   get initialized(): boolean { return this._initialized; }
+  get released(): boolean { return this._released; }
 
   async initialize(): Promise<void> {
     const loaders = PACKAGE_NAMES.map(async (name) => {
@@ -69,10 +71,10 @@ export class NativeAccelerator {
   }
 
   private computeLevel(nativeCount: number): DegradationLevel {
-    if (nativeCount === 8) return DegradationLevel.Level4_FullNative;
-    if (nativeCount >= 4) return DegradationLevel.Level3_PartialNative;
-    if (nativeCount >= 1) return DegradationLevel.Level2_JsFallback;
-    return DegradationLevel.Level1_Fallback;
+    if (nativeCount === 8) return DegradationLevel.Full;
+    if (nativeCount >= 4) return DegradationLevel.Learning;
+    if (nativeCount >= 1) return DegradationLevel.Static;
+    return DegradationLevel.Minimal;
   }
 
   getCapabilities(): ReadonlyArray<NativeCapability> {
@@ -94,5 +96,18 @@ export class NativeAccelerator {
 
   getNativeModule<T = unknown>(name: keyof NativeModules): T | null {
     return (this.modules[name] as T) ?? null;
+  }
+
+  /**
+   * Release all native module references for sleep/memory reduction (ADR-001 Sleep, ADR-005 Auto-Sleep).
+   * Modules will be lazy-reloaded on next initialize() call.
+   */
+  releaseMemory(): void {
+    for (const key of PACKAGE_NAMES) {
+      (this.modules as unknown as Record<string, unknown>)[key] = null;
+    }
+    this._level = DegradationLevel.Minimal;
+    this._initialized = false;
+    this._released = true;
   }
 }
