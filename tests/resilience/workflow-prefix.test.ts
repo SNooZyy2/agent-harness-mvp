@@ -7,17 +7,17 @@ describe('Workflow Prefix (ADR-007 Part 4, J30)', () => {
     expect(addWorkflowPrefix('investigate memory leak')).toBe('[research] investigate memory leak');
   });
 
-  it('adds [testing] prefix for test keywords', () => {
-    expect(addWorkflowPrefix('write unit tests')).toBe('[testing] write unit tests');
-    expect(addWorkflowPrefix('run vitest suite')).toBe('[testing] run vitest suite');
+  it('adds [research] prefix for review keywords (review is a research workflow)', () => {
+    expect(addWorkflowPrefix('review pull request')).toBe('[research] review pull request');
   });
 
-  it('adds [review] prefix for review keywords', () => {
-    expect(addWorkflowPrefix('review pull request')).toBe('[review] review pull request');
-  });
-
-  it('defaults to [coding] prefix', () => {
+  it('adds [coding] prefix for coding keywords', () => {
     expect(addWorkflowPrefix('implement new feature')).toBe('[coding] implement new feature');
+    expect(addWorkflowPrefix('write unit tests')).toBe('[coding] write unit tests');
+  });
+
+  it('returns description unchanged for unknown workflow (no prefix)', () => {
+    expect(addWorkflowPrefix('hello world')).toBe('hello world');
   });
 
   it('extracts prefix from prefixed description', () => {
@@ -26,10 +26,18 @@ describe('Workflow Prefix (ADR-007 Part 4, J30)', () => {
     expect(result.original).toBe('analyze code');
   });
 
-  it('returns coding prefix for unprefixed description', () => {
+  it('returns unknown prefix for unprefixed description', () => {
     const result = extractWorkflowPrefix('implement feature');
-    expect(result.prefix).toBe('coding');
+    expect(result.prefix).toBe('unknown');
     expect(result.original).toBe('implement feature');
+  });
+
+  it('does not double-prefix an already-prefixed input', () => {
+    const alreadyPrefixed = '[research] analyze code patterns';
+    expect(addWorkflowPrefix(alreadyPrefixed)).toBe(alreadyPrefixed);
+
+    const codingPrefixed = '[coding] implement new feature';
+    expect(addWorkflowPrefix(codingPrefixed)).toBe(codingPrefixed);
   });
 
   it('case-insensitive keyword matching', () => {

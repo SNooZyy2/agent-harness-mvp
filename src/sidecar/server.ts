@@ -33,6 +33,8 @@ import { getTierBudget } from '../budget/tier-budget.js';
 import { MemoryCeiling } from '../budget/memory-ceiling.js';
 import { ThreatDetectionService } from '../resilience/threat-detection.js';
 import { ManifestFormatter } from '../index/manifest-formatter.js';
+import { WorkerDaemon } from './worker-daemon.js';
+import { DependencyGraphQuerier } from '../routing/dependency-graph.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
@@ -79,7 +81,9 @@ export class SidecarServer {
   private memoryCeiling: MemoryCeiling | null = null;
   private readonly threatDetection = new ThreatDetectionService();
   private readonly manifestFormatter = new ManifestFormatter();
+  private depGraphQuerier: DependencyGraphQuerier | null = null;
   readonly inFlightRegistry = new InFlightRegistry();
+  private workerDaemon: WorkerDaemon | null = null;
   private initDeps: InitDeps = {};
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
@@ -161,6 +165,9 @@ export class SidecarServer {
     await this.router.initialize();
     this.healthManager.reportHealthy('router');
 
+    // Initialize dependency graph querier (ADR-004 D12, ADR-006)
+    this.depGraphQuerier = new DependencyGraphQuerier(this.harnessDb);
+
     // Mock embedding detection (ADR-007 Part 2, M6)
     // Hash-based embeddings are non-semantic; if detected, block learned routing
     const embeddingsValid = await verifyEmbeddingQuality(hashEmbed);
@@ -213,6 +220,26 @@ export class SidecarServer {
     // Write PID file with port (ADR-007 Part 5: PID:PORT format for stale recovery)
     fs.writeFileSync(this.config.pidFilePath, `${process.pid}:${this.config.port}`);
 
+    // Start worker daemon for periodic SONA consolidation (ADR-003, ADR-001)
+    this.workerDaemon = new WorkerDaemon({
+      getSonaEngine: () => this.recorder?.getSonaEngine() ?? null,
+      getHealthLevel: () => this.healthManager.level,
+      getInFlightCount: () => this.inFlightRegistry.getActiveCount(),
+      onConsolidation: () => {
+        // After tick, register any new patterns (ADR-003 Part 7)
+        if (this.patternRegistrar && this.recorder) {
+          const sona = this.recorder.getSonaEngine();
+          if (sona) {
+            const patterns = sona.getPatterns();
+            if (patterns.length > 0) {
+              this.patternRegistrar.registerPatterns(patterns);
+            }
+          }
+        }
+      },
+    });
+    this.workerDaemon.start();
+
     this._state = 'running';
     this.resetIdleTimer();
   }
@@ -235,7 +262,13 @@ export class SidecarServer {
       this.memoryCeiling = null;
     }
 
-    // Write final HNSW snapshot before closing DB (ADR-001 shutdown step 2)
+    // Stop worker daemon first — flushes SONA via forceLearn before HNSW snapshot (ADR-001 shutdown order)
+    if (this.workerDaemon) {
+      this.workerDaemon.stop();
+      this.workerDaemon = null;
+    }
+
+    // Write final HNSW snapshot after SONA flush, before closing DB (ADR-001 shutdown step 2)
     if (this.harnessDb && this.router) {
       try {
         const vectorCount = this.router.getVectorCount();
@@ -298,15 +331,21 @@ export class SidecarServer {
       } catch { /* non-fatal */ }
     }
 
-    // 4. Stop memory ceiling checks
+    // 4. Stop worker daemon during sleep (consolidation not needed while sleeping)
+    if (this.workerDaemon) {
+      this.workerDaemon.stop();
+      this.workerDaemon = null;
+    }
+
+    // 5. Stop memory ceiling checks
     if (this.memoryCeiling) {
       this.memoryCeiling.stopPeriodicCheck();
     }
 
-    // 5. Release native module memory (ADR-001 Sleep step 3, ADR-005 Auto-Sleep)
+    // 6. Release native module memory (ADR-001 Sleep step 3, ADR-005 Auto-Sleep)
     this.accelerator.releaseMemory();
 
-    // 6. Close HTTP server (ADR-001 Sleep step 4)
+    // 7. Close HTTP server (ADR-001 Sleep step 4)
     if (this.server) {
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
       this.server = null;
@@ -352,6 +391,27 @@ export class SidecarServer {
     // 4. Resume memory ceiling checks
     if (this.memoryCeiling) {
       this.memoryCeiling.startPeriodicCheck();
+    }
+
+    // 5. Recreate WorkerDaemon if sleep() nulled it (ADR-001 Wake lifecycle)
+    if (!this.workerDaemon) {
+      this.workerDaemon = new WorkerDaemon({
+        getSonaEngine: () => this.recorder?.getSonaEngine() ?? null,
+        getHealthLevel: () => this.healthManager.level,
+        getInFlightCount: () => this.inFlightRegistry.getActiveCount(),
+        onConsolidation: () => {
+          if (this.patternRegistrar && this.recorder) {
+            const sona = this.recorder.getSonaEngine();
+            if (sona) {
+              const patterns = sona.getPatterns();
+              if (patterns.length > 0) {
+                this.patternRegistrar.registerPatterns(patterns);
+              }
+            }
+          }
+        },
+      });
+      this.workerDaemon.start();
     }
 
     this._state = 'running';
@@ -664,6 +724,19 @@ export class SidecarServer {
           allSlots.push({ priority: 5, tag: 'SYM', content: manifest, maxTokens: manifestTokens });
         }
       } catch { /* fail-open: manifest generation failure is non-fatal */ }
+    }
+
+    // ADR-004 D12 / ADR-006: Dependency graph enrichment (Priority 4)
+    // Add related files from the dependency graph for richer routing context
+    if (targetFile && this.depGraphQuerier) {
+      try {
+        const graphResult = this.depGraphQuerier.getRelatedFiles([targetFile], { maxHops: 2, maxResults: 10 });
+        const depContent = this.depGraphQuerier.formatAsEnrichment(graphResult);
+        if (depContent) {
+          const depTokens = Math.ceil(depContent.length / 4);
+          allSlots.push({ priority: 4, tag: 'DEPS', content: depContent, maxTokens: Math.min(depTokens, 200) });
+        }
+      } catch { /* fail-open: dependency graph failure is non-fatal */ }
     }
 
     // B4: Filter slots by agent type (ADR-005 progressive disclosure)
