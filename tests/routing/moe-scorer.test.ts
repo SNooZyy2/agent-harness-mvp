@@ -180,6 +180,32 @@ describe('MoEScorer', () => {
       expect(changed).toBe(true);
     });
 
+    it('decreases weights for failure/escalated outcomes (negative reinforcement)', () => {
+      const scorer = new MoEScorer(harnessDb);
+
+      // Set equal weights to start
+      scorer.setGatingWeights([0.25, 0.25, 0.25, 0.25]);
+      const initialWeights = [...scorer.getGatingWeights()];
+
+      // Record a failure outcome where complexity factor was highest
+      scorer.updateWeights({
+        selectedModel: 'claude-opus-4-6',
+        actualOutcome: 'failure',
+        factors: {
+          sonaSimilarity: 0.2,
+          complexity: 0.9,
+          historicalAccuracy: 0.3,
+          fileTypeDiversity: 0.1,
+        },
+      });
+
+      const updatedWeights = scorer.getGatingWeights();
+
+      // The complexity factor (index 1) had the highest value and led to a bad outcome,
+      // so its weight should decrease via negative reinforcement
+      expect(updatedWeights[1]).toBeLessThan(initialWeights[1]);
+    });
+
     it('persists gating weights to DB', () => {
       const scorer1 = new MoEScorer(harnessDb);
       scorer1.setGatingWeights([0.1, 0.4, 0.3, 0.2]);

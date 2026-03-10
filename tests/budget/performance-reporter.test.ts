@@ -80,11 +80,11 @@ describe('PerformanceReporter (ADR-008 Phase 3)', () => {
 
     const report = reporter.generateReport();
     expect(report.sessionStability).not.toBeNull();
-    // 3 sessions total; MAX per session: s1=4, s2=4, s3=1
-    // Only session 3 has MAX < 3, so 1 below Level 3
+    // 3 sessions total; MIN per session: s1=2, s2=4, s3=1
+    // Sessions with MIN < 3: s1=2 and s3=1, so 2 below Level 3
     expect(report.sessionStability!.totalSessions).toBe(3);
-    expect(report.sessionStability!.belowLevel3Count).toBe(1);
-    expect(report.sessionStability!.belowLevel3Pct).toBeCloseTo(1 / 3, 5);
+    expect(report.sessionStability!.belowLevel3Count).toBe(2);
+    expect(report.sessionStability!.belowLevel3Pct).toBeCloseTo(2 / 3, 5);
   });
 
   it('returns null session stability with no degradation data', () => {

@@ -180,6 +180,11 @@ describe('route.sh shadow mode (ADR-002 Part 8)', () => {
       taskDescription: 'refactor auth module',
     });
 
+    // Fetch stats before the shadow request to get baseline route count
+    const statsBefore = await fetch(`http://127.0.0.1:${port}/stats`);
+    const beforeJson = await statsBefore.json() as Record<string, unknown>;
+    const beforeRoutes = (beforeJson.routerStats as Record<string, number>)?.totalRoutes ?? 0;
+
     const result = await runScript(
       `${SCRIPTS_DIR}/route.sh`,
       input,
@@ -189,6 +194,13 @@ describe('route.sh shadow mode (ADR-002 Part 8)', () => {
     // Shadow mode produces no stdout output
     expect(result.stdout.trim()).toBe('');
     expect(result.exitCode).toBe(0);
+
+    // Verify the sidecar actually received and processed the shadow request
+    // by checking that totalRoutes increased (one per /route call)
+    const statsAfter = await fetch(`http://127.0.0.1:${port}/stats`);
+    const afterJson = await statsAfter.json() as Record<string, unknown>;
+    const afterRoutes = (afterJson.routerStats as Record<string, number>)?.totalRoutes ?? 0;
+    expect(afterRoutes).toBeGreaterThan(beforeRoutes);
   });
 });
 
