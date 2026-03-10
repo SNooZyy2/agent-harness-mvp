@@ -61,17 +61,18 @@ describe('MetricsCollector (ADR-005 B1)', () => {
     expect(collector.computeLearningMetrics().health).toBe('learning');
   });
 
-  it('agents.performance returns null per agent when < 10 runs', () => {
-    for (let i = 0; i < 5; i++) insertDecision(db, { diverged: 0, actual_model: 'sonnet' });
+  it('agents.performance returns null per basis when < 10 runs', () => {
+    for (let i = 0; i < 5; i++) insertDecision(db, { diverged: 0, basis: 'heuristic' });
     const metrics = collector.computeLearningMetrics();
-    expect(metrics.agentPerformance['sonnet']).toBeNull();
+    // Groups by routing basis (proxy for agent type per ADR-010 single-agent-first)
+    expect(metrics.agentPerformance['heuristic']).toBeNull();
   });
 
-  it('agents.performance computes per-agent rate when >= 10 runs', () => {
-    for (let i = 0; i < 8; i++) insertDecision(db, { diverged: 0, actual_model: 'sonnet' });
-    for (let i = 0; i < 2; i++) insertDecision(db, { diverged: 1, actual_model: 'sonnet' });
+  it('agents.performance computes per-basis rate when >= 10 runs', () => {
+    for (let i = 0; i < 8; i++) insertDecision(db, { diverged: 0, basis: 'heuristic' });
+    for (let i = 0; i < 2; i++) insertDecision(db, { diverged: 1, basis: 'heuristic' });
     const metrics = collector.computeLearningMetrics();
-    expect(metrics.agentPerformance['sonnet']).toBe(0.8);
+    expect(metrics.agentPerformance['heuristic']).toBe(0.8);
   });
 
   it('patterns.learned returns count from sona_patterns', () => {
@@ -128,7 +129,7 @@ describe('MetricsCollector (ADR-005 B1)', () => {
   });
 });
 
-function insertDecision(db: HarnessDb, opts: { diverged: number; actual_model?: string; session_id?: number }) {
+function insertDecision(db: HarnessDb, opts: { diverged: number; actual_model?: string; session_id?: number; basis?: string }) {
   // First insert a trajectory so the FK is valid
   const trajResult = db.db.prepare(
     'INSERT INTO sona_trajectories (session_id, task_description, model, quality) VALUES (?, ?, ?, ?)'
@@ -137,5 +138,5 @@ function insertDecision(db: HarnessDb, opts: { diverged: number; actual_model?: 
 
   db.db.prepare(
     'INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, quality, confidence, basis, diverged, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(trajectoryId, opts.session_id ?? 1, 'sonnet', opts.actual_model ?? 'sonnet', 0.75, 0.8, 'test', opts.diverged, Date.now());
+  ).run(trajectoryId, opts.session_id ?? 1, 'sonnet', opts.actual_model ?? 'sonnet', 0.75, 0.8, opts.basis ?? 'test', opts.diverged, Date.now());
 }

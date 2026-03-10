@@ -3,6 +3,11 @@
  *
  * Extracts symbol definitions (functions, classes, methods, interfaces, etc.)
  * from source code using tree-sitter parsing.
+ *
+ * Scoping note: ADR-006 D2 specifies indexing "12 packages across 4 repos"
+ * including Rust and Python. Phase 2 scopes to TS/JS only because the harness
+ * indexes its own codebase (which is TypeScript), not the ruvnet research repos.
+ * See docs/adrs-final/ADR-006-AMENDMENTS.md for the full scoping rationale.
  */
 
 // tree-sitter is a native addon without TypeScript declarations — `any` is unavoidable here
@@ -40,11 +45,11 @@ export class SymbolParser implements SymbolParserLike {
 
   constructor() {
     this.tsParser = new Parser();
-    // tree-sitter setLanguage accepts any grammar object — no typed overload available
-    this.tsParser.setLanguage(TypeScriptGrammar as unknown as Parser.Language);
+    // tree-sitter's setLanguage is typed as `(language?: any) => void` — no Language type exists
+    this.tsParser.setLanguage(TypeScriptGrammar);
 
     this.tsxParser = new Parser();
-    this.tsxParser.setLanguage(TsxGrammar as unknown as Parser.Language);
+    this.tsxParser.setLanguage(TsxGrammar);
   }
 
   isSupported(filePath: string): boolean {

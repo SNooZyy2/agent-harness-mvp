@@ -233,7 +233,7 @@ export class IncrementalRebuilder {
     // Insert symbols
     const symbols = this.parser.parseFile(relativePath, content);
     const symStmt = harness.db.prepare(
-      `INSERT OR REPLACE INTO symbols (file_path, name, qualified_name, kind, line_start, line_end, signature, parent_name)
+      `INSERT OR IGNORE INTO symbols (file_path, name, qualified_name, kind, line_start, line_end, signature, parent_name)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 

@@ -5,12 +5,12 @@
 PORT="${HARNESS_PORT:-7420}"
 
 # Check if sidecar is already running
-if curl -s --max-time 1 "http://localhost:${PORT}/health" >/dev/null 2>&1; then
+if curl -s --max-time 1 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
   # Sidecar running — call /init
   RESULT=$(curl -s --max-time 5 \
     -H "Content-Type: application/json" \
     -X POST \
-    "http://localhost:${PORT}/init" 2>/dev/null)
+    "http://127.0.0.1:${PORT}/init" 2>/dev/null)
   if [ $? -eq 0 ] && [ -n "$RESULT" ]; then
     echo "$RESULT"
   fi

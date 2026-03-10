@@ -49,10 +49,11 @@ export class ImportExtractor implements ImportExtractorLike {
 
   constructor() {
     this.tsParser = new Parser();
-    this.tsParser.setLanguage(TypeScriptGrammar as unknown as Parser.Language);
+    // tree-sitter's setLanguage is typed as `(language?: any) => void` — no Language type exists
+    this.tsParser.setLanguage(TypeScriptGrammar);
 
     this.tsxParser = new Parser();
-    this.tsxParser.setLanguage(TsxGrammar as unknown as Parser.Language);
+    this.tsxParser.setLanguage(TsxGrammar);
   }
 
   extractImports(filePath: string, content: string): ImportDef[] {

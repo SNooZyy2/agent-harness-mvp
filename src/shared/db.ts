@@ -103,6 +103,10 @@ CREATE TABLE IF NOT EXISTS file_access_log (
 );
 
 -- ADR-006 Part 3: Symbol index for code intelligence
+-- NOTE: ADR-006 D3 specifies symbols in research.db with FK to files(id).
+-- The harness indexes its OWN codebase (not ruvnet repos), so research.db's
+-- files table is unavailable. Symbols live in harness.db with file_path TEXT
+-- instead of file_id INTEGER. See docs/adrs-final/ADR-006-AMENDMENTS.md.
 CREATE TABLE IF NOT EXISTS symbols (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   file_path TEXT NOT NULL,

@@ -79,8 +79,6 @@ export class SidecarServer {
   private readonly threatDetection = new ThreatDetectionService();
   private readonly manifestFormatter = new ManifestFormatter();
   private initDeps: InitDeps = {};
-  private divergenceCount = 0;
-  private perCategoryDivergences = new Map<string, number>();
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
     this.config = loadConfig(configOverrides);
@@ -423,6 +421,19 @@ export class SidecarServer {
     if (method === 'POST' && url.pathname === '/init') {
       return this.handleInit(res);
     }
+    if (method === 'POST' && url.pathname === '/shutdown') {
+      return this.handleShutdown(res);
+    }
+    if (method === 'GET' && url.pathname === '/query') {
+      res.writeHead(501);
+      res.end(JSON.stringify({ error: 'not_implemented', message: 'GET /query is planned for Phase 3' }));
+      return;
+    }
+    if (method === 'POST' && url.pathname === '/consolidate') {
+      res.writeHead(501);
+      res.end(JSON.stringify({ error: 'not_implemented', message: 'POST /consolidate is planned for Phase 3' }));
+      return;
+    }
 
     res.writeHead(404);
     res.end(JSON.stringify({ error: 'not_found' }));
@@ -512,6 +523,24 @@ export class SidecarServer {
     res.setHeader('Content-Type', 'text/plain');
     res.writeHead(200);
     res.end(dense);
+  }
+
+  /** ADR-001/002: POST /shutdown — gracefully shut down the sidecar. */
+  private handleShutdown(res: http.ServerResponse): void {
+    const dense = '[HARNESS] shutdown accepted';
+    res.setHeader('Content-Type', 'text/plain');
+    res.writeHead(200);
+    res.end(dense);
+
+    // Schedule graceful stop after response is sent
+    setImmediate(() => {
+      this.stop().catch((err) => {
+        process.stderr.write(JSON.stringify({
+          event: 'shutdown_error',
+          error: (err as Error).message,
+        }) + '\n');
+      });
+    });
   }
 
   private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean, _xSessionId?: string): void {
@@ -689,21 +718,15 @@ export class SidecarServer {
       this.healthManager.updateRoutingAccuracy(accuracy);
     }
 
-    // Trigger prior update every 20 divergences per-category (ADR-004)
+    // Trigger prior update every 20 divergences per-category (ADR-004 D11).
+    // checkAndRecompute() queries DB counts, so it survives sidecar restarts.
     if (response.divergence && this.priorUpdater && this.router) {
-      this.divergenceCount++;
-      const category = request.taskCategory ?? '';
-      const catCount = (this.perCategoryDivergences.get(category) ?? 0) + 1;
-      this.perCategoryDivergences.set(category, catCount);
-
-      if (catCount % 20 === 0) {
-        try {
-          const adjustments = this.priorUpdater.computeAdjustments();
-          if (adjustments.length > 0) {
-            this.router.applyPriorAdjustments(adjustments);
-          }
-        } catch { /* fail-open: prior update failure is non-fatal */ }
-      }
+      try {
+        const adjustments = this.priorUpdater.checkAndRecompute();
+        if (adjustments.length > 0) {
+          this.router.applyPriorAdjustments(adjustments);
+        }
+      } catch { /* fail-open: prior update failure is non-fatal */ }
     }
 
     if (acceptsText) {
@@ -785,7 +808,7 @@ export class SidecarServer {
       if (result.block) {
         const reason = result.reasons.join('; ');
         const dense = `[GUARD] BLOCKED reason="${reason}" confidence=${result.confidence.toFixed(2)}`;
-        res.writeHead(200);
+        res.writeHead(403);
         res.end(JSON.stringify({
           block: true,
           reason,

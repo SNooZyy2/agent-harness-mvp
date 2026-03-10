@@ -135,16 +135,21 @@ export class MetricsCollector {
   }
 
   private computeAgentPerformance(sessionId?: number): Record<string, number | null> {
+    // ADR-005: "Per-agent success rate" where agents = agent types (reader, mapper, etc.).
+    // Single-agent-first (ADR-010) has no agent_type column; routing `basis` is the closest
+    // proxy — it captures the routing decision type (e.g., 'hnsw:opus:architecture',
+    // 'keyword:format', 'default', 'prior-override:refactor'). We group by basis to show
+    // success rate per routing strategy, which maps to the intent of per-agent-type metrics.
     const sql = sessionId !== undefined
-      ? 'SELECT actual_model, COUNT(*) as total, SUM(CASE WHEN diverged = 0 THEN 1 ELSE 0 END) as correct FROM routing_decisions WHERE session_id = ? GROUP BY actual_model'
-      : 'SELECT actual_model, COUNT(*) as total, SUM(CASE WHEN diverged = 0 THEN 1 ELSE 0 END) as correct FROM routing_decisions GROUP BY actual_model';
+      ? 'SELECT basis, COUNT(*) as total, SUM(CASE WHEN diverged = 0 THEN 1 ELSE 0 END) as correct FROM routing_decisions WHERE session_id = ? GROUP BY basis'
+      : 'SELECT basis, COUNT(*) as total, SUM(CASE WHEN diverged = 0 THEN 1 ELSE 0 END) as correct FROM routing_decisions GROUP BY basis';
     const rows = sessionId !== undefined
-      ? this.db.db.prepare(sql).all(sessionId) as Array<{ actual_model: string; total: number; correct: number }>
-      : this.db.db.prepare(sql).all() as Array<{ actual_model: string; total: number; correct: number }>;
+      ? this.db.db.prepare(sql).all(sessionId) as Array<{ basis: string; total: number; correct: number }>
+      : this.db.db.prepare(sql).all() as Array<{ basis: string; total: number; correct: number }>;
 
     const result: Record<string, number | null> = {};
     for (const row of rows) {
-      result[row.actual_model] = row.total >= MIN_DECISIONS_FOR_AGENT
+      result[row.basis] = row.total >= MIN_DECISIONS_FOR_AGENT
         ? row.correct / row.total
         : null;
     }
@@ -173,24 +178,46 @@ export class MetricsCollector {
   }
 
   private computeDuplicateRate(sessionId?: number): number | null {
-    const totalSql = sessionId !== undefined
-      ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ?'
-      : 'SELECT COUNT(*) as cnt FROM sona_trajectories';
-    const dupSql = sessionId !== undefined
-      ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ? AND source = \'deduplicated\''
-      : 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE source = \'deduplicated\'';
-    const total = sessionId !== undefined
-      ? (this.db.db.prepare(totalSql).get(sessionId) as { cnt: number }).cnt
+    // ADR-005: waste.duplicates = "File read when already read at >= depth."
+    // Uses file_access_log (ADR-002 Part 4) to find duplicate reads of the same file
+    // within a session. A file read is "duplicate" if the same file_path was already
+    // read earlier in the session. Ratio = duplicate reads / total reads.
+    // Note: file_access_log.session_id is TEXT; cast sessionId to string for matching.
+    const sid = sessionId !== undefined ? String(sessionId) : undefined;
+    const totalSql = sid !== undefined
+      ? "SELECT COUNT(*) as cnt FROM file_access_log WHERE access_type = 'read' AND session_id = ?"
+      : "SELECT COUNT(*) as cnt FROM file_access_log WHERE access_type = 'read'";
+    const dupSql = sid !== undefined
+      ? `SELECT COUNT(*) as cnt FROM file_access_log a
+         WHERE a.access_type = 'read' AND a.session_id = ?
+         AND EXISTS (
+           SELECT 1 FROM file_access_log b
+           WHERE b.file_path = a.file_path AND b.access_type = 'read'
+           AND b.session_id = a.session_id AND b.id < a.id
+         )`
+      : `SELECT COUNT(*) as cnt FROM file_access_log a
+         WHERE a.access_type = 'read'
+         AND EXISTS (
+           SELECT 1 FROM file_access_log b
+           WHERE b.file_path = a.file_path AND b.access_type = 'read'
+           AND b.session_id = a.session_id AND b.id < a.id
+         )`;
+    const total = sid !== undefined
+      ? (this.db.db.prepare(totalSql).get(sid) as { cnt: number }).cnt
       : (this.db.db.prepare(totalSql).get() as { cnt: number }).cnt;
     if (total === 0) return null;
-    const dups = sessionId !== undefined
-      ? (this.db.db.prepare(dupSql).get(sessionId) as { cnt: number }).cnt
+    const dups = sid !== undefined
+      ? (this.db.db.prepare(dupSql).get(sid) as { cnt: number }).cnt
       : (this.db.db.prepare(dupSql).get() as { cnt: number }).cnt;
     return dups / total;
   }
 
   private computeFindingsPerAgent(sessionId?: number): number | null {
-    // ADR-005: COUNT(findings) / COUNT(dispatches) — dispatches = total routing decisions
+    // ADR-005: COUNT(findings) / COUNT(dispatches).
+    // The harness has no research.db connection, so we cannot count actual findings.
+    // Proxy: count trajectories with outcome='success' as "positive findings" —
+    // a successful task completion is the closest analog to a research finding
+    // in the single-agent harness context.
     const dispatchSql = sessionId !== undefined
       ? 'SELECT COUNT(*) as dispatches FROM routing_decisions WHERE session_id = ?'
       : 'SELECT COUNT(*) as dispatches FROM routing_decisions';
@@ -198,24 +225,27 @@ export class MetricsCollector {
       ? this.db.db.prepare(dispatchSql).get(sessionId) as { dispatches: number }
       : this.db.db.prepare(dispatchSql).get() as { dispatches: number };
     if (!dispatchRow || dispatchRow.dispatches === 0) return null;
-    const trajSql = sessionId !== undefined
-      ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ?'
-      : 'SELECT COUNT(*) as cnt FROM sona_trajectories';
-    const trajRow = sessionId !== undefined
-      ? this.db.db.prepare(trajSql).get(sessionId) as { cnt: number }
-      : this.db.db.prepare(trajSql).get() as { cnt: number };
-    return trajRow.cnt / dispatchRow.dispatches;
+    const findingSql = sessionId !== undefined
+      ? "SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ? AND outcome = 'success'"
+      : "SELECT COUNT(*) as cnt FROM sona_trajectories WHERE outcome = 'success'";
+    const findingRow = sessionId !== undefined
+      ? this.db.db.prepare(findingSql).get(sessionId) as { cnt: number }
+      : this.db.db.prepare(findingSql).get() as { cnt: number };
+    return findingRow.cnt / dispatchRow.dispatches;
   }
 
   private computeFindingsPer1kTokens(sessionId?: number): number | null {
+    // ADR-005: COUNT(findings) / tokens × 1000.
+    // No research.db — proxy: successful trajectories per 1k overhead tokens.
+    // See computeFindingsPerAgent comment for proxy rationale.
     const overheadTokens = this.computeOverheadTokens(sessionId);
     if (overheadTokens === null || overheadTokens === 0) return null;
-    const trajSql = sessionId !== undefined
-      ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ?'
-      : 'SELECT COUNT(*) as cnt FROM sona_trajectories';
-    const trajRow = sessionId !== undefined
-      ? this.db.db.prepare(trajSql).get(sessionId) as { cnt: number }
-      : this.db.db.prepare(trajSql).get() as { cnt: number };
-    return (trajRow.cnt / overheadTokens) * 1000;
+    const findingSql = sessionId !== undefined
+      ? "SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ? AND outcome = 'success'"
+      : "SELECT COUNT(*) as cnt FROM sona_trajectories WHERE outcome = 'success'";
+    const findingRow = sessionId !== undefined
+      ? this.db.db.prepare(findingSql).get(sessionId) as { cnt: number }
+      : this.db.db.prepare(findingSql).get() as { cnt: number };
+    return (findingRow.cnt / overheadTokens) * 1000;
   }
 }

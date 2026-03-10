@@ -66,7 +66,7 @@ export class EwcManager implements EwcManagerLike {
     }
   }
 
-  computePenalty(currentWeights: number[], proposedWeights: number[]): number {
+  computePenalty(_currentWeights: number[], proposedWeights: number[]): number {
     if (this.snapshots.length === 0) return 0;
 
     let totalPenalty = 0;
