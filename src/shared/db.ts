@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS routing_decisions (
   confidence REAL NOT NULL,
   basis TEXT NOT NULL DEFAULT 'fallback',
   diverged INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  timestamp INTEGER NOT NULL
 );
 
 -- ADR-003: EWC state (single-row)

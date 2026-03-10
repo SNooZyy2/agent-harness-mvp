@@ -96,7 +96,8 @@ Sidecar cold-starts with seeded data from ETL pipeline. ColdStartSeeder processe
 - Symbol index (ADR-006) not yet implemented — deferred to Phase 2
 - Shadow mode not yet implemented — deferred to Phase 2
 - Fisher diagonal BLOB not persisted in EWC state
-- `trajectories.json` artifact not produced (in-memory pipeline is functionally equivalent)
+- CLAUDE.md metric-gated pruning (ADR-005 m1) — requires Phase 2 shadow mode data to determine which sections to prune
+- `trajectories.json` artifact not produced (ADR-008 m6) — in-memory ETL pipeline is functionally equivalent; file artifact adds I/O cost with no current consumer
 
 ## Verdict
 

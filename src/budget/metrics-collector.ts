@@ -111,8 +111,8 @@ export class MetricsCollector {
 
   private getDecisions(sessionId?: number): Array<{ diverged: number; actual_model: string }> {
     const sql = sessionId !== undefined
-      ? 'SELECT diverged, actual_model FROM routing_decisions WHERE session_id = ? ORDER BY created_at'
-      : 'SELECT diverged, actual_model FROM routing_decisions ORDER BY created_at';
+      ? 'SELECT diverged, actual_model FROM routing_decisions WHERE session_id = ? ORDER BY timestamp'
+      : 'SELECT diverged, actual_model FROM routing_decisions ORDER BY timestamp';
     return sessionId !== undefined
       ? this.db.db.prepare(sql).all(sessionId) as Array<{ diverged: number; actual_model: string }>
       : this.db.db.prepare(sql).all() as Array<{ diverged: number; actual_model: string }>;

@@ -16,10 +16,12 @@ interface HooksConfig {
 
 /**
  * Generate Claude Code hooks.json configuration for ADR-1 scope (2 hooks).
- * Points hook commands to the shell scripts in the harness hooks directory.
+ * Uses $HARNESS_DIR variable in paths so hooks.json is portable (ADR-002 m4).
  */
-export function generateHooksConfig(harnessDir: string): HooksConfig {
-  const hooksDir = path.join(harnessDir, 'scripts', 'hooks');
+export function generateHooksConfig(harnessDir?: string): HooksConfig {
+  const dirRef = harnessDir
+    ? path.join(harnessDir, 'scripts', 'hooks')
+    : '$HARNESS_DIR/scripts/hooks';
 
   return {
     hooks: {
@@ -27,7 +29,7 @@ export function generateHooksConfig(harnessDir: string): HooksConfig {
         {
           matcher: '^Task$',
           type: 'command',
-          command: `${hooksDir}/pre-task.sh`,
+          command: `${dirRef}/pre-task.sh`,
           timeout: 2000,
         },
       ],
@@ -35,7 +37,7 @@ export function generateHooksConfig(harnessDir: string): HooksConfig {
         {
           matcher: '^Task$',
           type: 'command',
-          command: `${hooksDir}/post-task.sh`,
+          command: `${dirRef}/post-task.sh`,
           timeout: 2000,
         },
       ],

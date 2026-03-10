@@ -45,4 +45,10 @@ describe('generateHooksConfig', () => {
     expect(config.hooks.PreToolUse).toHaveLength(1);
     expect(config.hooks.PostToolUse).toHaveLength(1);
   });
+
+  it('uses $HARNESS_DIR variable when no explicit path provided (m4)', () => {
+    const config = generateHooksConfig();
+    expect(config.hooks.PreToolUse[0].command).toBe('$HARNESS_DIR/scripts/hooks/pre-task.sh');
+    expect(config.hooks.PostToolUse[0].command).toBe('$HARNESS_DIR/scripts/hooks/post-task.sh');
+  });
 });
