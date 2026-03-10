@@ -13,6 +13,7 @@ import { join, extname } from 'node:path';
 import { getMetadata, setMetadata } from '../shared/metadata.js';
 import type { HarnessDb } from '../shared/types.js';
 import type { SymbolParserLike } from './symbol-parser.types.js';
+import type { ImportExtractorLike } from './import-extractor.types.js';
 
 export interface IncrementalRebuildConfig {
   readonly repoPath: string;
@@ -24,6 +25,8 @@ export interface RebuildResult {
   readonly filesIndexed: number;
   readonly symbolsAdded: number;
   readonly symbolsRemoved: number;
+  readonly importsAdded: number;
+  readonly importsRemoved: number;
   readonly isFullRebuild: boolean;
   readonly durationMs: number;
 }
@@ -33,10 +36,12 @@ const METADATA_KEY = 'last_indexed_commit';
 export class IncrementalRebuilder {
   private readonly config: IncrementalRebuildConfig;
   private readonly parser: SymbolParserLike;
+  private readonly importExtractor: ImportExtractorLike | null;
 
-  constructor(config: IncrementalRebuildConfig, parser: SymbolParserLike) {
+  constructor(config: IncrementalRebuildConfig, parser: SymbolParserLike, importExtractor?: ImportExtractorLike) {
     this.config = config;
     this.parser = parser;
+    this.importExtractor = importExtractor ?? null;
   }
 
   rebuild(harness: HarnessDb): RebuildResult {
@@ -51,6 +56,8 @@ export class IncrementalRebuilder {
         filesIndexed: 0,
         symbolsAdded: 0,
         symbolsRemoved: 0,
+        importsAdded: 0,
+        importsRemoved: 0,
         isFullRebuild: true,
         durationMs: Date.now() - start,
       };
@@ -63,6 +70,8 @@ export class IncrementalRebuilder {
         filesIndexed: 0,
         symbolsAdded: 0,
         symbolsRemoved: 0,
+        importsAdded: 0,
+        importsRemoved: 0,
         isFullRebuild: false,
         durationMs: Date.now() - start,
       };
@@ -89,14 +98,22 @@ export class IncrementalRebuilder {
     const allFiles = this.getAllSupportedFiles();
     let symbolsAdded = 0;
     let symbolsRemoved = 0;
+    let importsAdded = 0;
+    let importsRemoved = 0;
 
     const transaction = harness.db.transaction(() => {
       // Delete all existing symbols
       const deleteResult = harness.db.prepare('DELETE FROM symbols').run();
       symbolsRemoved = deleteResult.changes;
 
+      // Delete all existing imports
+      const deleteImports = harness.db.prepare('DELETE FROM symbol_imports').run();
+      importsRemoved = deleteImports.changes;
+
       for (const filePath of allFiles) {
-        symbolsAdded += this.indexFile(harness, filePath);
+        const result = this.indexFile(harness, filePath);
+        symbolsAdded += result.symbols;
+        importsAdded += result.imports;
       }
 
       setMetadata(harness, METADATA_KEY, headCommit);
@@ -109,6 +126,8 @@ export class IncrementalRebuilder {
       filesIndexed: allFiles.length,
       symbolsAdded,
       symbolsRemoved,
+      importsAdded,
+      importsRemoved,
       isFullRebuild: true,
       durationMs: Date.now() - start,
     };
@@ -124,6 +143,8 @@ export class IncrementalRebuilder {
     const supportedFiles = changedFiles.filter(f => this.isSupportedExtension(f));
     let symbolsAdded = 0;
     let symbolsRemoved = 0;
+    let importsAdded = 0;
+    let importsRemoved = 0;
     let filesIndexed = 0;
 
     const transaction = harness.db.transaction(() => {
@@ -136,10 +157,17 @@ export class IncrementalRebuilder {
           .run(relativePath);
         symbolsRemoved += deleteResult.changes;
 
+        // Remove old imports for this file
+        const deleteImportsResult = harness.db
+          .prepare('DELETE FROM symbol_imports WHERE file_path = ?')
+          .run(relativePath);
+        importsRemoved += deleteImportsResult.changes;
+
         // If file still exists, re-index it
         if (existsSync(absolutePath)) {
-          const added = this.indexFile(harness, relativePath);
-          symbolsAdded += added;
+          const result = this.indexFile(harness, relativePath);
+          symbolsAdded += result.symbols;
+          importsAdded += result.imports;
           filesIndexed++;
         }
       }
@@ -154,32 +182,35 @@ export class IncrementalRebuilder {
       filesIndexed,
       symbolsAdded,
       symbolsRemoved,
+      importsAdded,
+      importsRemoved,
       isFullRebuild: false,
       durationMs: Date.now() - start,
     };
   }
 
   /**
-   * Parse a single file and insert its symbols into the DB.
-   * Returns the number of symbols inserted.
+   * Parse a single file and insert its symbols and imports into the DB.
+   * Returns the number of symbols and imports inserted.
    */
-  private indexFile(harness: HarnessDb, relativePath: string): number {
+  private indexFile(harness: HarnessDb, relativePath: string): { symbols: number; imports: number } {
     const absolutePath = join(this.config.repoPath, relativePath);
     let content: string;
     try {
       content = readFileSync(absolutePath, 'utf-8');
     } catch {
-      return 0;
+      return { symbols: 0, imports: 0 };
     }
 
+    // Insert symbols
     const symbols = this.parser.parseFile(relativePath, content);
-    const stmt = harness.db.prepare(
+    const symStmt = harness.db.prepare(
       `INSERT OR REPLACE INTO symbols (file_path, name, qualified_name, kind, line_start, line_end, signature, parent_name)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     for (const sym of symbols) {
-      stmt.run(
+      symStmt.run(
         relativePath,
         sym.name,
         sym.qualifiedName,
@@ -191,7 +222,30 @@ export class IncrementalRebuilder {
       );
     }
 
-    return symbols.length;
+    // Insert imports (if extractor is available)
+    let importCount = 0;
+    if (this.importExtractor) {
+      const imports = this.importExtractor.extractImports(relativePath, content);
+      const impStmt = harness.db.prepare(
+        `INSERT INTO symbol_imports (file_path, imported_name, source_module, is_external, line_number, is_default, is_namespace)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      for (const imp of imports) {
+        impStmt.run(
+          relativePath,
+          imp.importedName,
+          imp.sourceModule,
+          imp.isExternal ? 1 : 0,
+          imp.lineNumber,
+          imp.isDefault ? 1 : 0,
+          imp.isNamespace ? 1 : 0,
+        );
+      }
+      importCount = imports.length;
+    }
+
+    return { symbols: symbols.length, imports: importCount };
   }
 
   private getHeadCommit(): string | null {
