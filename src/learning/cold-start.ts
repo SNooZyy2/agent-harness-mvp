@@ -1,4 +1,4 @@
-import type { HarnessDb } from '../shared/types.js';
+import type { HarnessDb, SonaEngineLike } from '../shared/types.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
 import { hashActivations } from '../shared/hash-embed.js';
 
@@ -31,14 +31,6 @@ export interface ColdStartResult {
   readonly skippedCount: number;
   readonly durationMs: number;
   readonly patternsExtracted: number;
-}
-
-interface SonaEngineLike {
-  beginTrajectory(activations: number[]): number;
-  endTrajectory(trajId: number, quality: number): void;
-  addStep?(trajId: number, step: { context: string; action: string; quality: number }): void;
-  forceLearn(): void;
-  getStats(): string;
 }
 
 export class ColdStartSeeder {
@@ -142,8 +134,7 @@ export class ColdStartSeeder {
     if (this.sonaEngine && seededCount > 0) {
       try {
         this.sonaEngine.forceLearn();
-        const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
-        patternsExtracted = (stats.patterns as number) ?? 0;
+        patternsExtracted = this.sonaEngine.getPatterns().length;
       } catch {
         // Non-fatal — patterns will be extracted on next tick
       }

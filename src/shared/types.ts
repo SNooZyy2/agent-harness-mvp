@@ -102,6 +102,29 @@ export function err<E>(error: E): Result<never, E> {
   return { ok: false, error };
 }
 
+// --- SONA Engine (ADR-003) ---
+
+/** Canonical interface for SONA engine interactions. All consumers import from here. */
+export interface SonaEngineLike {
+  beginTrajectory(activations: number[]): number;
+  endTrajectory(trajId: number, quality: number): void;
+  addStep?(trajId: number, step: { context: string; action: string; quality: number }): void;
+  tick(): void;
+  forceLearn(): void;
+  getStats(): string;
+  getPatterns(): LearnedPattern[];
+  isEnabled(): boolean;
+}
+
+/** A pattern extracted by SONA's K-means++ clustering. */
+export interface LearnedPattern {
+  readonly patternId: number;
+  readonly centroid: Float32Array;
+  readonly confidence: number;
+  readonly successCount: number;
+  readonly label: string;
+}
+
 // --- Native Accelerator ---
 
 export interface NativeCapability {

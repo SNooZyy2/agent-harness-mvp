@@ -39,4 +39,16 @@ describe('DegradationLogger', () => {
     logger.log({ event: 'degradation_change', from: 3, to: 2, reason: 'test2' });
     expect(logger.getHistory().length).toBe(2);
   });
+
+  it('caps history at 1000 events with oldest-first eviction (#75)', () => {
+    const logger = new DegradationLogger(() => {});
+    for (let i = 0; i < 1050; i++) {
+      logger.log({ event: 'degradation_change', from: 4, to: 3, reason: `event-${i}` });
+    }
+    const history = logger.getHistory();
+    expect(history.length).toBe(1000);
+    // Oldest events (0-49) should be evicted; event-50 is the oldest remaining
+    expect(history[0].reason).toBe('event-50');
+    expect(history[history.length - 1].reason).toBe('event-1049');
+  });
 });

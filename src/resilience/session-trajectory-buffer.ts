@@ -1,3 +1,5 @@
+import type { SonaEngineLike } from '../shared/types.js';
+
 /**
  * Session Trajectory Buffer (ADR-007 Part 3, Layer 2).
  *
@@ -9,11 +11,6 @@
 interface BufferedTrajectory {
   readonly activations: number[];
   readonly quality: number;
-}
-
-interface SonaEngineLike {
-  beginTrajectory(activations: number[]): number;
-  endTrajectory(trajId: number, quality: number): void;
 }
 
 const DEFAULT_QUALITY_THRESHOLD = 0.5;

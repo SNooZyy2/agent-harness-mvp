@@ -1,3 +1,5 @@
+import { DegradationLogger } from './degradation-logger.js';
+
 /**
  * Accuracy-Gated Routing Circuit Breaker (ADR-007 Part 2, K34).
  *
@@ -41,9 +43,11 @@ export class AccuracyGatedBreaker {
   private readonly config: RoutingQualityConfig;
   private readonly trippedWorkflows = new Set<string>();
   private readonly trippedAtMap = new Map<string, number>();
+  private readonly logger: DegradationLogger;
 
-  constructor(config?: Partial<RoutingQualityConfig>) {
+  constructor(config?: Partial<RoutingQualityConfig>, logger?: DegradationLogger) {
     this.config = { ...DEFAULT_CONFIG, ...config };
+    this.logger = logger ?? new DegradationLogger();
   }
 
   /** Whether the global breaker is tripped (backward-compatible). */
@@ -127,22 +131,21 @@ export class AccuracyGatedBreaker {
     if (accuracy < this.config.accuracyThreshold && !this.trippedWorkflows.has(key)) {
       this.trippedWorkflows.add(key);
       this.trippedAtMap.set(key, Date.now());
-      process.stderr.write(JSON.stringify({
+      this.logger.log({
         event: 'routing_circuit_open',
-        workflow: key === GLOBAL_KEY ? null : key,
-        accuracy,
-        window: this.config.windowSize,
-        ts: Math.floor(Date.now() / 1000),
-      }) + '\n');
+        from: 0,
+        to: 0,
+        reason: `accuracy=${accuracy.toFixed(2)} workflow=${key === GLOBAL_KEY ? 'global' : key}`,
+      });
     } else if (accuracy >= this.config.accuracyThreshold && this.trippedWorkflows.has(key)) {
       this.trippedWorkflows.delete(key);
       this.trippedAtMap.delete(key);
-      process.stderr.write(JSON.stringify({
+      this.logger.log({
         event: 'routing_circuit_closed',
-        workflow: key === GLOBAL_KEY ? null : key,
-        accuracy,
-        ts: Math.floor(Date.now() / 1000),
-      }) + '\n');
+        from: 0,
+        to: 0,
+        reason: `accuracy=${accuracy.toFixed(2)} workflow=${key === GLOBAL_KEY ? 'global' : key}`,
+      });
     }
   }
 }
