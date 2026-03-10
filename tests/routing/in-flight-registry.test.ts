@@ -7,10 +7,10 @@ describe('InFlightRegistry — D13 Layer 1 (ADR-004 Part 6)', () => {
     expect(registry.checkAndRegister('s1', 'file.ts', 'SURFACE')).toBe('dispatch');
   });
 
-  it('duplicate registration returns skip', () => {
+  it('same-depth in-flight returns queue per ADR-004 D13', () => {
     const registry = new InFlightRegistry();
     registry.checkAndRegister('s1', 'file.ts', 'SURFACE');
-    expect(registry.checkAndRegister('s1', 'file.ts', 'SURFACE')).toBe('skip');
+    expect(registry.checkAndRegister('s1', 'file.ts', 'SURFACE')).toBe('queue');
   });
 
   it('deeper analysis returns deepen', () => {

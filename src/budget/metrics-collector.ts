@@ -94,7 +94,9 @@ export class MetricsCollector {
       this.recordMetric(sessionId, 'routing.velocity', metrics.learning.velocity);
       this.recordMetric(sessionId, 'routing.health', metrics.learning.health === 'healthy' ? 1 : metrics.learning.health === 'learning' ? 0.5 : 0);
       this.recordMetric(sessionId, 'patterns.learned', metrics.learning.patternsLearned);
-      this.recordMetric(sessionId, 'overhead.tokens', metrics.harness.overheadTokens);
+      // overhead.tokens is NOT written here — individual values are already recorded
+      // per-injection by the prompt builder (server.ts). computeOverheadTokens() SUMs
+      // those rows on demand. Writing the SUM back would cause double-counting on re-query.
       this.recordMetric(sessionId, 'waste.misroutes', metrics.harness.wasteMisroutes);
       this.recordMetric(sessionId, 'waste.duplicates', metrics.harness.wasteDuplicates);
       this.recordMetric(sessionId, 'efficiency.findings_per_agent', metrics.harness.findingsPerAgent);

@@ -75,7 +75,7 @@ export class InFlightRegistry {
     }
 
     if (existing.depth === depth) {
-      if (existing.status === 'in-flight') return 'skip';
+      if (existing.status === 'in-flight') return 'queue';
       // Failed — allow retry
       this.entries.delete(`${key}:${existing.depth}`);
       this.register(sessionId, fileId, depth, agentId);

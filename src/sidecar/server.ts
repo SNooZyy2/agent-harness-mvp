@@ -542,7 +542,7 @@ export class SidecarServer {
 
   /** ADR-001/002: POST /shutdown — gracefully shut down the sidecar. */
   private handleShutdown(res: http.ServerResponse): void {
-    const dense = '[HARNESS] shutdown accepted';
+    const dense = '[HARNESS v1] shutdown accepted';
     res.setHeader('Content-Type', 'text/plain');
     res.writeHead(200);
     res.end(dense);
