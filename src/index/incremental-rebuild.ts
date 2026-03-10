@@ -14,6 +14,7 @@ import { getMetadata, setMetadata } from '../shared/metadata.js';
 import type { HarnessDb } from '../shared/types.js';
 import type { SymbolParserLike } from './symbol-parser.types.js';
 import type { ImportExtractorLike } from './import-extractor.types.js';
+import type { DependencyResolverLike } from './dependency-resolver.js';
 
 export interface IncrementalRebuildConfig {
   readonly repoPath: string;
@@ -27,6 +28,8 @@ export interface RebuildResult {
   readonly symbolsRemoved: number;
   readonly importsAdded: number;
   readonly importsRemoved: number;
+  readonly dependenciesResolved: number;
+  readonly dependenciesUnresolved: number;
   readonly isFullRebuild: boolean;
   readonly durationMs: number;
 }
@@ -37,11 +40,18 @@ export class IncrementalRebuilder {
   private readonly config: IncrementalRebuildConfig;
   private readonly parser: SymbolParserLike;
   private readonly importExtractor: ImportExtractorLike | null;
+  private readonly dependencyResolver: DependencyResolverLike | null;
 
-  constructor(config: IncrementalRebuildConfig, parser: SymbolParserLike, importExtractor?: ImportExtractorLike) {
+  constructor(
+    config: IncrementalRebuildConfig,
+    parser: SymbolParserLike,
+    importExtractor?: ImportExtractorLike,
+    dependencyResolver?: DependencyResolverLike,
+  ) {
     this.config = config;
     this.parser = parser;
     this.importExtractor = importExtractor ?? null;
+    this.dependencyResolver = dependencyResolver ?? null;
   }
 
   rebuild(harness: HarnessDb): RebuildResult {
@@ -58,6 +68,8 @@ export class IncrementalRebuilder {
         symbolsRemoved: 0,
         importsAdded: 0,
         importsRemoved: 0,
+        dependenciesResolved: 0,
+        dependenciesUnresolved: 0,
         isFullRebuild: true,
         durationMs: Date.now() - start,
       };
@@ -72,6 +84,8 @@ export class IncrementalRebuilder {
         symbolsRemoved: 0,
         importsAdded: 0,
         importsRemoved: 0,
+        dependenciesResolved: 0,
+        dependenciesUnresolved: 0,
         isFullRebuild: false,
         durationMs: Date.now() - start,
       };
@@ -83,18 +97,32 @@ export class IncrementalRebuilder {
       changedFiles = this.getChangedFiles(lastCommit, headCommit);
     }
 
-    let result: RebuildResult;
+    let baseResult: Omit<RebuildResult, 'dependenciesResolved' | 'dependenciesUnresolved'>;
     if (changedFiles === null) {
       // No last commit or git diff failed → full rebuild
-      result = this.fullRebuild(harness, headCommit, start);
+      baseResult = this.fullRebuild(harness, headCommit, start);
     } else {
-      result = this.incrementalRebuild(harness, changedFiles, headCommit, start);
+      baseResult = this.incrementalRebuild(harness, changedFiles, headCommit, start);
     }
 
-    return result;
+    // Run dependency resolution after indexing
+    let depResolved = 0;
+    let depUnresolved = 0;
+    if (this.dependencyResolver) {
+      const depResult = this.dependencyResolver.resolveAndPopulate(harness);
+      depResolved = depResult.resolved;
+      depUnresolved = depResult.unresolved;
+    }
+
+    return {
+      ...baseResult,
+      dependenciesResolved: depResolved,
+      dependenciesUnresolved: depUnresolved,
+      durationMs: Date.now() - start,
+    };
   }
 
-  private fullRebuild(harness: HarnessDb, headCommit: string, start: number): RebuildResult {
+  private fullRebuild(harness: HarnessDb, headCommit: string, start: number): Omit<RebuildResult, 'dependenciesResolved' | 'dependenciesUnresolved'> {
     const allFiles = this.getAllSupportedFiles();
     let symbolsAdded = 0;
     let symbolsRemoved = 0;
@@ -138,7 +166,7 @@ export class IncrementalRebuilder {
     changedFiles: string[],
     headCommit: string,
     start: number,
-  ): RebuildResult {
+  ): Omit<RebuildResult, 'dependenciesResolved' | 'dependenciesUnresolved'> {
     // Filter to supported extensions
     const supportedFiles = changedFiles.filter(f => this.isSupportedExtension(f));
     let symbolsAdded = 0;

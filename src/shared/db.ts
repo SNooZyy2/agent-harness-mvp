@@ -133,6 +133,18 @@ CREATE TABLE IF NOT EXISTS symbol_imports (
 CREATE INDEX IF NOT EXISTS idx_symbol_imports_file ON symbol_imports(file_path);
 CREATE INDEX IF NOT EXISTS idx_symbol_imports_source ON symbol_imports(source_module);
 
+-- ADR-006 Part 5: File dependency graph from import resolution
+CREATE TABLE IF NOT EXISTS file_dependencies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  relationship TEXT NOT NULL DEFAULT 'imports',
+  evidence TEXT,
+  UNIQUE(source_path, target_path, relationship)
+);
+CREATE INDEX IF NOT EXISTS idx_file_deps_source ON file_dependencies(source_path);
+CREATE INDEX IF NOT EXISTS idx_file_deps_target ON file_dependencies(target_path);
+
 -- ADR-005: Indexes on harness_metrics for efficient querying
 CREATE INDEX IF NOT EXISTS idx_metrics_session ON harness_metrics(session_id);
 CREATE INDEX IF NOT EXISTS idx_metrics_name ON harness_metrics(metric_name);
