@@ -92,8 +92,8 @@ export class MemoryCeiling {
     try {
       const result = this.db.db.prepare(`
         DELETE FROM sona_trajectories
-        WHERE trajectory_id NOT IN (
-          SELECT trajectory_id FROM sona_trajectories
+        WHERE id NOT IN (
+          SELECT id FROM sona_trajectories
           ORDER BY created_at DESC
           LIMIT ?
         )

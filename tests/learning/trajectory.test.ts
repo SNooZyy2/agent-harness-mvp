@@ -115,7 +115,7 @@ describe('TrajectoryRecorder', () => {
 
     // Verify in DB
     const row = harnessDb.db.prepare(
-      'SELECT * FROM sona_trajectories WHERE trajectory_id = ?'
+      'SELECT * FROM sona_trajectories WHERE id = ?'
     ).get(result.trajectoryId) as Record<string, unknown>;
     expect(row.task_description).toBe('analyze auth module');
     expect(row.model).toBe('claude-sonnet-4-6');

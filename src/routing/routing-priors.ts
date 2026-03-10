@@ -33,9 +33,47 @@ export interface PriorAdjustment {
 
 export class RoutingPriorUpdater {
   private readonly harnessDb: HarnessDb;
+  // Track last-computed observation count per category to detect when a new
+  // batch of 20 has accumulated (ADR-004 D11: recompute every 20 observations).
+  private readonly lastComputedAt = new Map<string, number>();
 
   constructor(harnessDb: HarnessDb) {
     this.harnessDb = harnessDb;
+  }
+
+  /**
+   * Auto-trigger check: query DB for per-category observation counts and
+   * recompute adjustments for any category that has accumulated 20 new
+   * observations since last computation. Persists across sidecar restarts
+   * because it reads from DB, not in-memory counters.
+   *
+   * Called from the /learn handler after recording a divergence observation.
+   * Returns adjustments only for categories that crossed a 20-boundary.
+   */
+  checkAndRecompute(): PriorAdjustment[] {
+    try {
+      const rows = this.harnessDb.db.prepare(`
+        SELECT task_category, COUNT(*) as cnt
+        FROM routing_divergences
+        WHERE task_category != ''
+        GROUP BY task_category
+      `).all() as Array<{ task_category: string; cnt: number }>;
+
+      let needsRecompute = false;
+      for (const row of rows) {
+        const lastAt = this.lastComputedAt.get(row.task_category) ?? 0;
+        // Trigger when count crosses the next multiple of 20
+        if (Math.floor(row.cnt / MIN_OBSERVATIONS) > Math.floor(lastAt / MIN_OBSERVATIONS)) {
+          needsRecompute = true;
+          this.lastComputedAt.set(row.task_category, row.cnt);
+        }
+      }
+
+      if (!needsRecompute) return [];
+      return this.computeAdjustments();
+    } catch {
+      return [];
+    }
   }
 
   /**

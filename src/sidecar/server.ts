@@ -30,8 +30,27 @@ import { MetricsCollector } from '../budget/metrics-collector.js';
 import { filterSlotsForAgent } from '../budget/slot-filter.js';
 import { getTierBudget } from '../budget/tier-budget.js';
 import { MemoryCeiling } from '../budget/memory-ceiling.js';
+import { ThreatDetectionService } from '../resilience/threat-detection.js';
+import { ManifestFormatter } from '../index/manifest-formatter.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
+
+/** Minimal interface for symbol rebuild on session init (ADR-008 Phase 2). */
+export interface InitRebuilderLike {
+  rebuild(db: ReturnType<typeof openHarnessDb>): { symbolsAdded: number };
+}
+
+/** Minimal interface for EWC snapshot loading on session init (ADR-008 Phase 2). */
+export interface InitEwcManagerLike {
+  load(db: ReturnType<typeof openHarnessDb>): void;
+  getStats(): { snapshotCount: number };
+}
+
+/** Dependencies injected for /init endpoint (ADR-008 Phase 2). */
+export interface InitDeps {
+  readonly rebuilder?: InitRebuilderLike;
+  readonly ewcManager?: InitEwcManagerLike;
+}
 
 export class SidecarServer {
   private server: http.Server | null = null;
@@ -57,8 +76,9 @@ export class SidecarServer {
   private readonly tokenBudget = new TokenBudget();
   private metricsCollector: MetricsCollector | null = null;
   private memoryCeiling: MemoryCeiling | null = null;
-  private divergenceCount = 0;
-  private perCategoryDivergences = new Map<string, number>();
+  private readonly threatDetection = new ThreatDetectionService();
+  private readonly manifestFormatter = new ManifestFormatter();
+  private initDeps: InitDeps = {};
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
     this.config = loadConfig(configOverrides);
@@ -67,6 +87,11 @@ export class SidecarServer {
 
   get state(): SidecarState { return this._state; }
   get db(): ReturnType<typeof openHarnessDb> | null { return this.harnessDb; }
+
+  /** Inject optional init-time dependencies (rebuilder, EWC manager) for /init endpoint. */
+  setInitDeps(deps: InitDeps): void {
+    this.initDeps = deps;
+  }
 
   async start(): Promise<void> {
     // Check PID file — fail if another instance is running (ADR-007 Part 5: PID:PORT format)
@@ -303,10 +328,25 @@ export class SidecarServer {
       this.server!.on('error', reject);
     });
 
-    // 2. NativeAccelerator lazy reload on next use (ADR-001 Wake step 3)
-    // accelerator.initialize() will be called on first route request if needed
+    // 2. Reload HNSW snapshot from harness.db (ADR-001 Wake step 2)
+    if (this.harnessDb) {
+      try {
+        const snapshot = this.harnessDb.db.prepare(
+          'SELECT index_data, vector_count FROM hnsw_snapshot WHERE id = 1'
+        ).get() as { index_data: Buffer; vector_count: number } | undefined;
+        if (snapshot && snapshot.vector_count > 0) {
+          process.stderr.write(JSON.stringify({
+            event: 'hnsw_snapshot_loaded',
+            vectorCount: snapshot.vector_count,
+          }) + '\n');
+        }
+      } catch { /* non-fatal — snapshot loading is best-effort */ }
+    }
 
-    // 3. Resume memory ceiling checks
+    // 3. Re-initialize NativeAccelerator (ADR-001 Wake step 3)
+    await this.accelerator.initialize();
+
+    // 4. Resume memory ceiling checks
     if (this.memoryCeiling) {
       this.memoryCeiling.startPeriodicCheck();
     }
@@ -384,6 +424,31 @@ export class SidecarServer {
       const acceptsText = (req.headers.accept ?? '').includes('text/plain');
       return this.handleBody(req, res, (body) => this.handleLearn(body, res, acceptsText));
     }
+    if (method === 'POST' && url.pathname === '/record') {
+      return this.handleBody(req, res, (body) => this.handleRecord(body, res));
+    }
+    if (method === 'POST' && url.pathname === '/guard') {
+      return this.handleBody(req, res, (body) => this.handleGuard(body, res));
+    }
+    if (method === 'GET' && url.pathname === '/manifest') {
+      return this.handleManifest(url, res);
+    }
+    if (method === 'POST' && url.pathname === '/init') {
+      return this.handleInit(res);
+    }
+    if (method === 'POST' && url.pathname === '/shutdown') {
+      return this.handleShutdown(res);
+    }
+    if (method === 'GET' && url.pathname === '/query') {
+      res.writeHead(501);
+      res.end(JSON.stringify({ error: 'not_implemented', message: 'GET /query is planned for Phase 3' }));
+      return;
+    }
+    if (method === 'POST' && url.pathname === '/consolidate') {
+      res.writeHead(501);
+      res.end(JSON.stringify({ error: 'not_implemented', message: 'POST /consolidate is planned for Phase 3' }));
+      return;
+    }
 
     res.writeHead(404);
     res.end(JSON.stringify({ error: 'not_found' }));
@@ -431,6 +496,68 @@ export class SidecarServer {
     res.end(JSON.stringify(stats));
   }
 
+  /** ADR-008 Phase 2: Session init — rebuild symbols, load EWC, return readiness. */
+  private handleInit(res: http.ServerResponse): void {
+    let symbolCount = 0;
+    let symbolStatus = '0';
+    let ewcSnapshotCount = 0;
+    let ewcStatus = '0';
+
+    // Trigger incremental symbol rebuild if rebuilder is available
+    if (this.initDeps.rebuilder && this.harnessDb) {
+      try {
+        const result = this.initDeps.rebuilder.rebuild(this.harnessDb);
+        symbolCount = result.symbolsAdded;
+        symbolStatus = String(symbolCount);
+      } catch (e) {
+        symbolStatus = 'error';
+        process.stderr.write(JSON.stringify({
+          event: 'init_rebuild_error',
+          error: (e as Error).message,
+        }) + '\n');
+      }
+    }
+
+    // Load EWC Fisher snapshots if EWC manager is available
+    if (this.initDeps.ewcManager && this.harnessDb) {
+      try {
+        this.initDeps.ewcManager.load(this.harnessDb);
+        ewcSnapshotCount = this.initDeps.ewcManager.getStats().snapshotCount;
+        ewcStatus = String(ewcSnapshotCount);
+      } catch (e) {
+        ewcStatus = 'error';
+        process.stderr.write(JSON.stringify({
+          event: 'init_ewc_error',
+          error: (e as Error).message,
+        }) + '\n');
+      }
+    }
+
+    const dense = `[HARNESS v1] init\n[STATUS] ready symbols=${symbolStatus} ewc_snapshots=${ewcStatus}`;
+
+    res.setHeader('Content-Type', 'text/plain');
+    res.writeHead(200);
+    res.end(dense);
+  }
+
+  /** ADR-001/002: POST /shutdown — gracefully shut down the sidecar. */
+  private handleShutdown(res: http.ServerResponse): void {
+    const dense = '[HARNESS v1] shutdown accepted';
+    res.setHeader('Content-Type', 'text/plain');
+    res.writeHead(200);
+    res.end(dense);
+
+    // Schedule graceful stop after response is sent
+    setImmediate(() => {
+      this.stop().catch((err) => {
+        process.stderr.write(JSON.stringify({
+          event: 'shutdown_error',
+          error: (err as Error).message,
+        }) + '\n');
+      });
+    });
+  }
+
   private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean, _xSessionId?: string): void {
     if (!this.router) {
       res.writeHead(503);
@@ -439,10 +566,15 @@ export class SidecarServer {
     }
 
     let request: RouteRequest;
+    let targetFile: string | undefined;
     try {
       const parsed = JSON.parse(body) as Record<string, unknown>;
       request = normalizeRouteRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
+      // ADR-006 Part 6: optional targetFile for manifest enrichment
+      if (typeof parsed.targetFile === 'string' && parsed.targetFile) {
+        targetFile = parsed.targetFile;
+      }
     } catch (e) {
       res.writeHead(400);
       res.end(JSON.stringify({ error: 'invalid_request', detail: (e as Error).message }));
@@ -493,6 +625,17 @@ export class SidecarServer {
       for (const section of routeResult.enrichment) {
         allSlots.push({ priority: section.priority, tag: section.tag, content: section.content, maxTokens: section.tokens });
       }
+    }
+
+    // ADR-006 Part 6: Manifest enrichment (Priority 5 — first thing dropped under budget pressure)
+    if (targetFile && this.harnessDb) {
+      try {
+        const manifest = this.manifestFormatter.formatManifest(targetFile, this.harnessDb);
+        if (manifest) {
+          const manifestTokens = Math.ceil(manifest.length / 4);
+          allSlots.push({ priority: 5, tag: 'SYM', content: manifest, maxTokens: manifestTokens });
+        }
+      } catch { /* fail-open: manifest generation failure is non-fatal */ }
     }
 
     // B4: Filter slots by agent type (ADR-005 progressive disclosure)
@@ -546,7 +689,8 @@ export class SidecarServer {
     }
 
     // Event dedup check — D13 Layer 2 (ADR-004 Part 7)
-    const eventId = `${request.sessionId}:${request.taskDescription}:${request.outcome}`;
+    // Use Claude Code's event ID if provided, fall back to content-based key
+    const eventId = request.eventId ?? `${request.sessionId}:${request.taskDescription}:${request.outcome}`;
     if (!this.eventDedup.isNew(eventId)) {
       // Duplicate event — respond success but don't re-record
       res.writeHead(200);
@@ -590,21 +734,15 @@ export class SidecarServer {
       this.healthManager.updateRoutingAccuracy(accuracy);
     }
 
-    // Trigger prior update every 20 divergences per-category (ADR-004)
+    // Trigger prior update every 20 divergences per-category (ADR-004 D11).
+    // checkAndRecompute() queries DB counts, so it survives sidecar restarts.
     if (response.divergence && this.priorUpdater && this.router) {
-      this.divergenceCount++;
-      const category = request.taskCategory ?? '';
-      const catCount = (this.perCategoryDivergences.get(category) ?? 0) + 1;
-      this.perCategoryDivergences.set(category, catCount);
-
-      if (catCount % 20 === 0) {
-        try {
-          const adjustments = this.priorUpdater.computeAdjustments();
-          if (adjustments.length > 0) {
-            this.router.applyPriorAdjustments(adjustments);
-          }
-        } catch { /* fail-open: prior update failure is non-fatal */ }
-      }
+      try {
+        const adjustments = this.priorUpdater.checkAndRecompute();
+        if (adjustments.length > 0) {
+          this.router.applyPriorAdjustments(adjustments);
+        }
+      } catch { /* fail-open: prior update failure is non-fatal */ }
     }
 
     if (acceptsText) {
@@ -615,6 +753,114 @@ export class SidecarServer {
       res.writeHead(200);
       res.end(JSON.stringify(response));
     }
+  }
+
+  /** ADR-002 Part 4: Record file access events from record.sh hook. */
+  private handleRecord(body: string, res: http.ServerResponse): void {
+    if (!this.harnessDb) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'db_not_ready' }));
+      return;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(body) as Record<string, unknown>;
+    } catch (e) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_json', detail: (e as Error).message }));
+      return;
+    }
+
+    const toolName = parsed.tool_name;
+    const filePath = parsed.file_path;
+    const sessionId = parsed.session_id;
+
+    if (typeof toolName !== 'string' || typeof filePath !== 'string' || typeof sessionId !== 'string') {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_request', detail: 'tool_name, file_path, and session_id are required strings' }));
+      return;
+    }
+
+    const writeTools = new Set(['Write', 'Edit']);
+    const accessType = writeTools.has(toolName) ? 'write' : 'read';
+    const timestamp = typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString();
+
+    try {
+      this.harnessDb.db.prepare(
+        'INSERT INTO file_access_log (session_id, file_path, tool_name, access_type, timestamp) VALUES (?, ?, ?, ?, ?)'
+      ).run(sessionId, filePath, toolName, accessType, timestamp);
+    } catch (e) {
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: 'db_write_failed', detail: (e as Error).message }));
+      return;
+    }
+
+    res.writeHead(200);
+    res.end(JSON.stringify({}));
+  }
+
+  /** ADR-002 Part 3: Guard hook — block dangerous bash commands. */
+  private handleGuard(body: string, res: http.ServerResponse): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(body) as Record<string, unknown>;
+    } catch (e) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_json', detail: (e as Error).message }));
+      return;
+    }
+
+    // Extract the command from tool_input or input field
+    const command = typeof parsed.tool_input === 'string'
+      ? parsed.tool_input
+      : typeof parsed.input === 'string'
+        ? parsed.input
+        : '';
+
+    try {
+      const result = this.threatDetection.detect(command);
+
+      if (result.block) {
+        const reason = result.reasons.join('; ');
+        const dense = `[GUARD] BLOCKED reason="${reason}" confidence=${result.confidence.toFixed(2)}`;
+        res.writeHead(403);
+        res.end(JSON.stringify({
+          block: true,
+          reason,
+          confidence: result.confidence,
+          dense,
+        }));
+      } else {
+        res.writeHead(200);
+        res.end(JSON.stringify({ block: false }));
+      }
+    } catch {
+      // Fail-open: if threat detection throws, allow the command
+      res.writeHead(200);
+      res.end(JSON.stringify({ block: false }));
+    }
+  }
+
+  /** ADR-006 Part 6: GET /manifest?file=<path> — return plain text symbol manifest. */
+  private handleManifest(url: URL, res: http.ServerResponse): void {
+    if (!this.harnessDb) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'db_not_ready' }));
+      return;
+    }
+
+    const filePath = url.searchParams.get('file') ?? '';
+    if (!filePath) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'missing_file_param' }));
+      return;
+    }
+
+    const manifest = this.manifestFormatter.formatManifest(filePath, this.harnessDb);
+    res.setHeader('Content-Type', 'text/plain');
+    res.writeHead(200);
+    res.end(manifest);
   }
 
   private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {

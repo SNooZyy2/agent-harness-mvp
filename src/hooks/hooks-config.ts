@@ -11,6 +11,8 @@ interface HooksConfig {
   readonly hooks: {
     readonly PreToolUse: readonly HookEntry[];
     readonly PostToolUse: readonly HookEntry[];
+    readonly SessionStart: readonly HookEntry[];
+    readonly Stop: readonly HookEntry[];
   };
 }
 
@@ -32,6 +34,12 @@ export function generateHooksConfig(harnessDir?: string): HooksConfig {
           command: `${dirRef}/pre-task.sh`,
           timeout: 2000,
         },
+        {
+          matcher: '^Bash$',
+          type: 'command',
+          command: `${dirRef}/guard.sh`,
+          timeout: 1000,
+        },
       ],
       PostToolUse: [
         {
@@ -39,6 +47,28 @@ export function generateHooksConfig(harnessDir?: string): HooksConfig {
           type: 'command',
           command: `${dirRef}/post-task.sh`,
           timeout: 2000,
+        },
+        {
+          matcher: 'Write|Edit|Read|Grep|Glob',
+          type: 'command',
+          command: `${dirRef}/record.sh`,
+          timeout: 1000,
+        },
+      ],
+      SessionStart: [
+        {
+          matcher: '',
+          type: 'command',
+          command: `${dirRef}/init.sh`,
+          timeout: 5000,
+        },
+      ],
+      Stop: [
+        {
+          matcher: '',
+          type: 'command',
+          command: `${dirRef}/shutdown.sh`,
+          timeout: 5000,
         },
       ],
     },

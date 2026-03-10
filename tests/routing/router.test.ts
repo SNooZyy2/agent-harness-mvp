@@ -115,4 +115,62 @@ describe('HarnessRouter', () => {
     expect(result.reason).toBeDefined();
     expect(result.reason.length).toBeGreaterThan(0);
   });
+
+  describe('applyPriorAdjustments (ADR-004 Part 9)', () => {
+    it('overrides routing for a category when prior adjustment applied', async () => {
+      const router = new HarnessRouter(accelerator, harnessDb);
+      await router.initialize();
+
+      // Without adjustment, "update handler" routes to sonnet (default)
+      const before = router.route({ taskDescription: 'update handler', taskCategory: 'security' });
+      expect(before.tier).toBe('sonnet');
+
+      // Apply prior adjustment: security → opus
+      router.applyPriorAdjustments([{
+        category: 'security',
+        suggestedModel: 'claude-opus-4-6',
+        claudeWinRate: 0.75,
+        qualityDelta: 0.2,
+      }]);
+
+      // After adjustment, security category routes to opus
+      const after = router.route({ taskDescription: 'update handler', taskCategory: 'security' });
+      expect(after.model).toBe('claude-opus-4-6');
+      expect(after.tier).toBe('opus');
+      expect(after.reason).toBe('prior-override:security');
+      expect(after.confidence).toBe(0.6);
+    });
+
+    it('ignores adjustments with non-positive qualityDelta', async () => {
+      const router = new HarnessRouter(accelerator, harnessDb);
+      await router.initialize();
+
+      router.applyPriorAdjustments([{
+        category: 'coding',
+        suggestedModel: 'claude-opus-4-6',
+        claudeWinRate: 0.6,
+        qualityDelta: 0, // not positive — should be ignored
+      }]);
+
+      const result = router.route({ taskDescription: 'update handler', taskCategory: 'coding' });
+      // Should fall through to default routing, not override
+      expect(result.reason).not.toContain('prior-override');
+    });
+
+    it('applies multiple category overrides independently', async () => {
+      const router = new HarnessRouter(accelerator, harnessDb);
+      await router.initialize();
+
+      router.applyPriorAdjustments([
+        { category: 'security', suggestedModel: 'claude-opus-4-6', claudeWinRate: 0.8, qualityDelta: 0.3 },
+        { category: 'formatting', suggestedModel: 'claude-haiku-4-5-20251001', claudeWinRate: 0.7, qualityDelta: 0.1 },
+      ]);
+
+      const secResult = router.route({ taskDescription: 'do something', taskCategory: 'security' });
+      expect(secResult.model).toBe('claude-opus-4-6');
+
+      const fmtResult = router.route({ taskDescription: 'do something', taskCategory: 'formatting' });
+      expect(fmtResult.model).toBe('claude-haiku-4-5-20251001');
+    });
+  });
 });

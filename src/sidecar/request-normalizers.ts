@@ -45,6 +45,7 @@ export function normalizeLearnRequest(parsed: Record<string, unknown>): LearnReq
       totalLines: toolResult?.totalLines as number | undefined,
       hasHighSeverity: toolResult?.hasHighSeverity as boolean | undefined,
       durationMs: toolResult?.durationMs as number | undefined,
+      eventId: parsed.eventId as string | undefined,
     };
   }
   throw new Error('taskDescription required');

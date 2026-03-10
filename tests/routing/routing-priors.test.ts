@@ -171,6 +171,79 @@ describe('RoutingPriorUpdater (ADR-004 Part 9)', () => {
     });
   });
 
+  describe('checkAndRecompute() auto-trigger (ADR-004 D11)', () => {
+    it('does NOT recompute when count < 20', () => {
+      const updater = new RoutingPriorUpdater(dbInfo.db);
+
+      for (let i = 0; i < 19; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'opus', 'success', 0.9);
+      }
+
+      const adjustments = updater.checkAndRecompute();
+      expect(adjustments).toHaveLength(0);
+    });
+
+    it('recomputes when count reaches 20', () => {
+      const updater = new RoutingPriorUpdater(dbInfo.db);
+
+      // Insert 15 Claude overrides (winning) and 5 router follows
+      for (let i = 0; i < 15; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'opus', 'success', 0.9);
+      }
+      for (let i = 0; i < 5; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'sonnet', 'success', 0.7);
+      }
+
+      const adjustments = updater.checkAndRecompute();
+      expect(adjustments.length).toBeGreaterThanOrEqual(1);
+      expect(adjustments.find(a => a.category === 'security')).toBeDefined();
+    });
+
+    it('recomputes again at 40 (next boundary)', () => {
+      const updater = new RoutingPriorUpdater(dbInfo.db);
+
+      // First batch: 20 observations → triggers recompute
+      for (let i = 0; i < 15; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'opus', 'success', 0.9);
+      }
+      for (let i = 0; i < 5; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'sonnet', 'success', 0.7);
+      }
+      updater.checkAndRecompute(); // triggers at 20, updates lastComputedAt
+
+      // Add 20 more to reach 40
+      for (let i = 0; i < 15; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'opus', 'success', 0.9);
+      }
+      for (let i = 0; i < 5; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'sonnet', 'success', 0.7);
+      }
+
+      const adjustments = updater.checkAndRecompute();
+      expect(adjustments.length).toBeGreaterThanOrEqual(1);
+      expect(adjustments.find(a => a.category === 'security')).toBeDefined();
+    });
+
+    it('does NOT recompute at 21 (already computed at 20)', () => {
+      const updater = new RoutingPriorUpdater(dbInfo.db);
+
+      // Insert 20 observations and trigger first recompute
+      for (let i = 0; i < 15; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'opus', 'success', 0.9);
+      }
+      for (let i = 0; i < 5; i++) {
+        insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'sonnet', 'success', 0.7);
+      }
+      updater.checkAndRecompute(); // triggers at 20
+
+      // Add 1 more (total 21) — should NOT trigger
+      insertDivergence(dbInfo.db, 1, 'security', 'sonnet', 'opus', 'success', 0.9);
+
+      const adjustments = updater.checkAndRecompute();
+      expect(adjustments).toHaveLength(0);
+    });
+  });
+
   describe('edge cases', () => {
     it('handles empty divergence table', () => {
       const updater = new RoutingPriorUpdater(dbInfo.db);
