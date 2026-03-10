@@ -58,13 +58,19 @@ export class ColdStartSeeder {
   }
 
   /**
-   * Returns true when no trajectories (live or seeded) exist in harness.db.
+   * Returns true only when cold-start seeding is needed: no seeded rows
+   * and no live trajectories exist. Checks each source explicitly to
+   * avoid ambiguity between seeded and live data.
    */
   needsSeeding(): boolean {
     const row = this.harnessDb.db.prepare(
-      'SELECT COUNT(*) as cnt FROM sona_trajectories'
-    ).get() as { cnt: number };
-    return row.cnt === 0;
+      `SELECT
+        SUM(CASE WHEN source = 'seeded' THEN 1 ELSE 0 END) as seeded,
+        SUM(CASE WHEN source = 'live'   THEN 1 ELSE 0 END) as live
+       FROM sona_trajectories`
+    ).get() as { seeded: number | null; live: number | null };
+    // No seeding needed if we already have seeded data or live trajectories
+    return (row.seeded ?? 0) === 0 && (row.live ?? 0) === 0;
   }
 
   /**

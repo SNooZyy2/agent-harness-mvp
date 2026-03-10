@@ -6,8 +6,8 @@ import type { SeedEntry, SeedStep, ColdStartResult } from '../learning/cold-star
  *
  * Converts transformed trajectories into seed entries and feeds them
  * into the ColdStartSeeder on sidecar startup. Quality values pass
- * through without modification — the transform step already applied
- * the 0.7× confidence discount.
+ * through without modification — the 0.7× confidence discount is
+ * applied downstream by ColdStartSeeder.seed().
  */
 
 export interface EtlLoaderDeps {
