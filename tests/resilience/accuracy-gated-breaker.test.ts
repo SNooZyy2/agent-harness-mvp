@@ -136,6 +136,48 @@ describe('AccuracyGatedBreaker (ADR-007 K34)', () => {
     expect(tripped).not.toContain('research');
   });
 
+  it('trips research breaker while coding stays closed', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
+    // Coding: all successes
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true, 'coding');
+    // Research: mostly failures -> trips
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'research');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'research');
+
+    expect(breaker.isTripped('research')).toBe(true);
+    expect(breaker.isTripped('coding')).toBe(false);
+  });
+
+  it('shouldUseLearnedRouting probes at baseline rate for tripped workflow after cooldown', async () => {
+    const breaker = new AccuracyGatedBreaker({
+      warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60,
+      cooldownMs: 5, // 5ms cooldown for test
+      baselineProbeRate: 0.10,
+    });
+    // Trip coding
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'coding');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'coding');
+    expect(breaker.isTripped('coding')).toBe(true);
+
+    // During cooldown, should always return false
+    expect(breaker.shouldUseLearnedRouting('coding')).toBe(false);
+
+    // Wait past cooldown
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // After cooldown, probe at baseline rate — sample many times
+    let probeCount = 0;
+    for (let i = 0; i < 200; i++) {
+      if (breaker.shouldUseLearnedRouting('coding')) probeCount++;
+    }
+    // With 10% rate over 200 attempts, expect at least 1 and fewer than 100
+    expect(probeCount).toBeGreaterThan(0);
+    expect(probeCount).toBeLessThan(100);
+
+    // Research should always return true (not tripped)
+    expect(breaker.shouldUseLearnedRouting('research')).toBe(true);
+  });
+
   it('emits circuit events via DegradationLogger instead of raw stderr (#79)', () => {
     const captured: string[] = [];
     const logger = new DegradationLogger((msg) => captured.push(msg));

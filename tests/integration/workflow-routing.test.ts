@@ -104,4 +104,43 @@ describe('workflow separation in routing pipeline (ADR-007 Part 4 integration)',
     expect(statsRes.status).toBe(200);
     expect(statsRes.body.accuracyBreaker).toBeDefined();
   });
+
+  it('bad coding routes trip coding breaker without affecting research routing (K34)', async () => {
+    // Send many successful research learns (with workflow prefix as route would add)
+    for (let i = 0; i < 25; i++) {
+      await request(port, 'POST', '/learn', {
+        sessionId: 1,
+        taskDescription: `[research] analyze security pattern ${i}`,
+        model: 'claude-sonnet-4-6',
+        outcome: 'success',
+      });
+    }
+
+    // Send many failed coding learns to trip the coding workflow breaker
+    for (let i = 0; i < 25; i++) {
+      await request(port, 'POST', '/learn', {
+        sessionId: 1,
+        taskDescription: `[coding] implement feature ${i}`,
+        model: 'claude-sonnet-4-6',
+        outcome: 'failure',
+      });
+    }
+
+    // Check stats — coding should be tripped, research should not
+    const statsRes = await request(port, 'GET', '/stats');
+    expect(statsRes.status).toBe(200);
+    const ab = statsRes.body.accuracyBreaker as {
+      tripped: boolean;
+      trippedWorkflows: string[];
+    };
+    expect(ab.trippedWorkflows).toContain('coding');
+    expect(ab.trippedWorkflows).not.toContain('research');
+
+    // Research routing should still work normally
+    const researchRoute = await request(port, 'POST', '/route', {
+      taskDescription: 'analyze the database schema for optimization',
+    });
+    expect(researchRoute.status).toBe(200);
+    expect(researchRoute.body.tier).toBeDefined();
+  });
 });
