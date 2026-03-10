@@ -1,8 +1,10 @@
 export interface DegradationEvent {
   readonly event: string;
-  readonly from: number;
-  readonly to: number;
-  readonly reason: string;
+  readonly from?: number;
+  readonly to?: number;
+  readonly reason?: string;
+  readonly accuracy?: number;
+  readonly window?: number;
 }
 
 interface LoggedEvent extends DegradationEvent {
