@@ -56,7 +56,7 @@ export class DependencyGraphQuerier implements DependencyGraphLike {
     taskFiles: readonly string[],
     options: DependencyGraphQueryOptions,
   ): DependencyGraphResult {
-    if (taskFiles.length === 0) {
+    if (taskFiles.length === 0 || options.maxHops < 1) {
       return { relatedFiles: [] };
     }
 
@@ -114,12 +114,20 @@ export class DependencyGraphQuerier implements DependencyGraphLike {
   ): void {
     if (files.length === 0) return;
 
-    const placeholders = files.map(() => '?').join(',');
-    const query = direction === 'outgoing'
-      ? `SELECT target_path AS neighbor, 'imports' AS rel FROM file_dependencies WHERE source_path IN (${placeholders})`
-      : `SELECT source_path AS neighbor, 'imported-by' AS rel FROM file_dependencies WHERE target_path IN (${placeholders})`;
+    // SQLite has a 999-variable limit; chunk the array to stay under it
+    const SQLITE_VAR_LIMIT = 999;
+    const allRows: Array<{ neighbor: string; rel: string }> = [];
+    for (let offset = 0; offset < files.length; offset += SQLITE_VAR_LIMIT) {
+      const chunk = files.slice(offset, offset + SQLITE_VAR_LIMIT);
+      const placeholders = chunk.map(() => '?').join(',');
+      const query = direction === 'outgoing'
+        ? `SELECT target_path AS neighbor, 'imports' AS rel FROM file_dependencies WHERE source_path IN (${placeholders})`
+        : `SELECT source_path AS neighbor, 'imported-by' AS rel FROM file_dependencies WHERE target_path IN (${placeholders})`;
+      const rows = this.db.db.prepare(query).all(...chunk) as Array<{ neighbor: string; rel: string }>;
+      allRows.push(...rows);
+    }
 
-    const rows = this.db.db.prepare(query).all(...files) as Array<{ neighbor: string; rel: string }>;
+    const rows = allRows;
 
     for (const row of rows) {
       const existing = neighborMap.get(row.neighbor);

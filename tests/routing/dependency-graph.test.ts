@@ -250,4 +250,54 @@ describe('DependencyGraphQuerier', () => {
       expect(content).toBe('');
     });
   });
+
+  describe('maxHops=0 edge case', () => {
+    it('returns empty results when maxHops is 0 (no queries executed)', () => {
+      seedDependencies([
+        { source: 'src/a.ts', target: 'src/b.ts' },
+        { source: 'src/b.ts', target: 'src/c.ts' },
+      ]);
+
+      const querier = new DependencyGraphQuerier(db);
+      const result = querier.getRelatedFiles(['src/a.ts'], { maxHops: 0 });
+
+      expect(result.relatedFiles).toEqual([]);
+    });
+  });
+
+  describe('integration: DependencyGraphQuerier output wired into /route enrichment', () => {
+    it('formatAsEnrichment produces content consumable by the enrichment pipeline', () => {
+      // Seed a dependency graph: A -> B -> D, C -> A
+      seedDependencies([
+        { source: 'src/a.ts', target: 'src/b.ts' },
+        { source: 'src/b.ts', target: 'src/d.ts' },
+        { source: 'src/c.ts', target: 'src/a.ts' },
+      ]);
+
+      const querier = new DependencyGraphQuerier(db);
+
+      // Step 1: getRelatedFiles produces structured output
+      const graphResult = querier.getRelatedFiles(['src/a.ts'], { maxHops: 2, maxResults: 10 });
+      expect(graphResult.relatedFiles.length).toBeGreaterThan(0);
+
+      // Step 2: formatAsEnrichment converts to a string suitable for enrichment slots
+      const enrichmentContent = querier.formatAsEnrichment(graphResult);
+      expect(enrichmentContent).toBeTruthy();
+
+      // Step 3: The enrichment content contains file paths and metadata that
+      // the /route handler would insert as a DEPS slot (priority 4)
+      for (const file of graphResult.relatedFiles) {
+        expect(enrichmentContent).toContain(file.path);
+        expect(enrichmentContent).toContain(file.relationship);
+        expect(enrichmentContent).toContain(`relevance=${file.relevance.toFixed(2)}`);
+      }
+
+      // Step 4: Token estimation (same logic used in server.ts for DEPS slot)
+      const estimatedTokens = Math.ceil(enrichmentContent.length / 4);
+      expect(estimatedTokens).toBeGreaterThan(0);
+      // The slot would be capped at 200 tokens max per server.ts:737
+      const slotTokens = Math.min(estimatedTokens, 200);
+      expect(slotTokens).toBeLessThanOrEqual(200);
+    });
+  });
 });

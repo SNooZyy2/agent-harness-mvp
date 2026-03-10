@@ -32,6 +32,14 @@ describe('Workflow Prefix (ADR-007 Part 4, J30)', () => {
     expect(result.original).toBe('implement feature');
   });
 
+  it('does not double-prefix an already-prefixed input', () => {
+    const alreadyPrefixed = '[research] analyze code patterns';
+    expect(addWorkflowPrefix(alreadyPrefixed)).toBe(alreadyPrefixed);
+
+    const codingPrefixed = '[coding] implement new feature';
+    expect(addWorkflowPrefix(codingPrefixed)).toBe(codingPrefixed);
+  });
+
   it('case-insensitive keyword matching', () => {
     expect(addWorkflowPrefix('ANALYZE security vulnerabilities')).toBe('[research] ANALYZE security vulnerabilities');
   });

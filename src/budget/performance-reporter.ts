@@ -103,7 +103,7 @@ export class PerformanceReporter {
    */
   private computeSessionStability(): SessionStability | null {
     const rows = this.db.db.prepare(
-      "SELECT session_id, metric_value FROM harness_metrics WHERE metric_name = 'degradation.level' AND metric_value IS NOT NULL GROUP BY session_id"
+      "SELECT session_id, MAX(metric_value) AS metric_value FROM harness_metrics WHERE metric_name = 'degradation.level' AND metric_value IS NOT NULL GROUP BY session_id"
     ).all() as Array<{ session_id: number; metric_value: number }>;
 
     if (rows.length === 0) return null;

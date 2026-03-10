@@ -345,7 +345,7 @@ export class SidecarServer {
     // 6. Release native module memory (ADR-001 Sleep step 3, ADR-005 Auto-Sleep)
     this.accelerator.releaseMemory();
 
-    // 6. Close HTTP server (ADR-001 Sleep step 4)
+    // 7. Close HTTP server (ADR-001 Sleep step 4)
     if (this.server) {
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
       this.server = null;

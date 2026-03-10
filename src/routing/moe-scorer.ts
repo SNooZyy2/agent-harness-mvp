@@ -177,14 +177,11 @@ export class MoEScorer implements MoEScorerLike {
 
   /**
    * Update gating weights based on a routing outcome.
-   * Factors that aligned with the successful outcome get increased weight.
+   * Positive outcomes (success/partial): increase weights for high-value factors.
+   * Negative outcomes (failure/escalated): apply negative reinforcement — decrease
+   * weights for factors that had high values, since they led to a bad outcome (ADR-004 D11).
    */
   updateWeights(outcome: MoEOutcome): void {
-    if (outcome.actualOutcome !== 'success' && outcome.actualOutcome !== 'partial') {
-      // Only reinforce on positive outcomes
-      return;
-    }
-
     const factorArray = [
       outcome.factors.sonaSimilarity,
       outcome.factors.complexity,
@@ -192,12 +189,16 @@ export class MoEScorer implements MoEScorerLike {
       outcome.factors.fileTypeDiversity,
     ];
 
-    // Increase weights for factors that had high values in successful outcomes
-    // (they were informative signals)
     const mean = factorArray.reduce((a, b) => a + b, 0) / 4;
 
+    // Positive outcomes: reinforce factors that had high values (they were informative).
+    // Negative outcomes: penalize factors that had high values (they misled routing).
+    const sign = (outcome.actualOutcome === 'success' || outcome.actualOutcome === 'partial')
+      ? 1
+      : -1;
+
     for (let i = 0; i < 4; i++) {
-      const delta = (factorArray[i] - mean) * LEARNING_RATE;
+      const delta = sign * (factorArray[i] - mean) * LEARNING_RATE;
       this.gatingWeights[i] = Math.max(0.01, this.gatingWeights[i] + delta);
     }
 

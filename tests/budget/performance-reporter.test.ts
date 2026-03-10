@@ -67,6 +67,26 @@ describe('PerformanceReporter (ADR-008 Phase 3)', () => {
     expect(report.sessionStability!.belowLevel3Pct).toBeCloseTo(0.25, 5);
   });
 
+  it('computes deterministic session stability with multi-record sessions', () => {
+    // Session 1: multiple records, worst is level 2 (below Level 3)
+    insertMetric(db, 1, 'degradation.level', 4);
+    insertMetric(db, 1, 'degradation.level', 2);
+    insertMetric(db, 1, 'degradation.level', 3);
+    // Session 2: multiple records, worst is level 4 (stable)
+    insertMetric(db, 2, 'degradation.level', 4);
+    insertMetric(db, 2, 'degradation.level', 4);
+    // Session 3: single record, level 1 (below Level 3)
+    insertMetric(db, 3, 'degradation.level', 1);
+
+    const report = reporter.generateReport();
+    expect(report.sessionStability).not.toBeNull();
+    // 3 sessions total; MAX per session: s1=4, s2=4, s3=1
+    // Only session 3 has MAX < 3, so 1 below Level 3
+    expect(report.sessionStability!.totalSessions).toBe(3);
+    expect(report.sessionStability!.belowLevel3Count).toBe(1);
+    expect(report.sessionStability!.belowLevel3Pct).toBeCloseTo(1 / 3, 5);
+  });
+
   it('returns null session stability with no degradation data', () => {
     const report = reporter.generateReport();
     expect(report.sessionStability).toBeNull();
