@@ -35,6 +35,23 @@ import { ManifestFormatter } from '../index/manifest-formatter.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
+/** Minimal interface for symbol rebuild on session init (ADR-008 Phase 2). */
+export interface InitRebuilderLike {
+  rebuild(db: ReturnType<typeof openHarnessDb>): { symbolsAdded: number };
+}
+
+/** Minimal interface for EWC snapshot loading on session init (ADR-008 Phase 2). */
+export interface InitEwcManagerLike {
+  load(db: ReturnType<typeof openHarnessDb>): void;
+  getStats(): { snapshotCount: number };
+}
+
+/** Dependencies injected for /init endpoint (ADR-008 Phase 2). */
+export interface InitDeps {
+  readonly rebuilder?: InitRebuilderLike;
+  readonly ewcManager?: InitEwcManagerLike;
+}
+
 export class SidecarServer {
   private server: http.Server | null = null;
   private _state: SidecarState = 'starting';
@@ -61,6 +78,7 @@ export class SidecarServer {
   private memoryCeiling: MemoryCeiling | null = null;
   private readonly threatDetection = new ThreatDetectionService();
   private readonly manifestFormatter = new ManifestFormatter();
+  private initDeps: InitDeps = {};
   private divergenceCount = 0;
   private perCategoryDivergences = new Map<string, number>();
 
@@ -71,6 +89,11 @@ export class SidecarServer {
 
   get state(): SidecarState { return this._state; }
   get db(): ReturnType<typeof openHarnessDb> | null { return this.harnessDb; }
+
+  /** Inject optional init-time dependencies (rebuilder, EWC manager) for /init endpoint. */
+  setInitDeps(deps: InitDeps): void {
+    this.initDeps = deps;
+  }
 
   async start(): Promise<void> {
     // Check PID file — fail if another instance is running (ADR-007 Part 5: PID:PORT format)
@@ -397,6 +420,9 @@ export class SidecarServer {
     if (method === 'GET' && url.pathname === '/manifest') {
       return this.handleManifest(url, res);
     }
+    if (method === 'POST' && url.pathname === '/init') {
+      return this.handleInit(res);
+    }
 
     res.writeHead(404);
     res.end(JSON.stringify({ error: 'not_found' }));
@@ -442,6 +468,50 @@ export class SidecarServer {
     };
     res.writeHead(200);
     res.end(JSON.stringify(stats));
+  }
+
+  /** ADR-008 Phase 2: Session init — rebuild symbols, load EWC, return readiness. */
+  private handleInit(res: http.ServerResponse): void {
+    let symbolCount = 0;
+    let symbolStatus = '0';
+    let ewcSnapshotCount = 0;
+    let ewcStatus = '0';
+
+    // Trigger incremental symbol rebuild if rebuilder is available
+    if (this.initDeps.rebuilder && this.harnessDb) {
+      try {
+        const result = this.initDeps.rebuilder.rebuild(this.harnessDb);
+        symbolCount = result.symbolsAdded;
+        symbolStatus = String(symbolCount);
+      } catch (e) {
+        symbolStatus = 'error';
+        process.stderr.write(JSON.stringify({
+          event: 'init_rebuild_error',
+          error: (e as Error).message,
+        }) + '\n');
+      }
+    }
+
+    // Load EWC Fisher snapshots if EWC manager is available
+    if (this.initDeps.ewcManager && this.harnessDb) {
+      try {
+        this.initDeps.ewcManager.load(this.harnessDb);
+        ewcSnapshotCount = this.initDeps.ewcManager.getStats().snapshotCount;
+        ewcStatus = String(ewcSnapshotCount);
+      } catch (e) {
+        ewcStatus = 'error';
+        process.stderr.write(JSON.stringify({
+          event: 'init_ewc_error',
+          error: (e as Error).message,
+        }) + '\n');
+      }
+    }
+
+    const dense = `[HARNESS v1] init\n[STATUS] ready symbols=${symbolStatus} ewc_snapshots=${ewcStatus}`;
+
+    res.setHeader('Content-Type', 'text/plain');
+    res.writeHead(200);
+    res.end(dense);
   }
 
   private handleRoute(body: string, res: http.ServerResponse, acceptsText: boolean, _xSessionId?: string): void {
