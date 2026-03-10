@@ -16,7 +16,8 @@ describe('DegradationLogger', () => {
     expect(parsed.from).toBe(4);
     expect(parsed.to).toBe(3);
     expect(parsed.reason).toBe('sona_circuit_open');
-    expect(parsed.timestamp).toBeTruthy();
+    expect(typeof parsed.ts).toBe('number');
+    expect(parsed.ts).toBeGreaterThan(1_000_000_000);
   });
 
   it('logs to captured output', () => {

@@ -6,7 +6,7 @@ export interface DegradationEvent {
 }
 
 interface LoggedEvent extends DegradationEvent {
-  readonly timestamp: string;
+  readonly ts: number;
 }
 
 type OutputFn = (message: string) => void;
@@ -36,7 +36,7 @@ export class DegradationLogger {
   }
 
   private toLogged(event: DegradationEvent): LoggedEvent {
-    return { ...event, timestamp: new Date().toISOString() };
+    return { ...event, ts: Math.floor(Date.now() / 1000) };
   }
 
   getHistory(): readonly LoggedEvent[] {

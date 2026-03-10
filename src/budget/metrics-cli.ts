@@ -30,6 +30,9 @@ export class MetricsCli {
       fmt('findings/agent', m.harness.findingsPerAgent),
       fmt('findings/1k_tok', m.harness.findingsPer1kTokens),
     ];
+    for (const [agent, perf] of Object.entries(m.learning.agentPerformance)) {
+      lines.push(fmt(`agents.perf.${agent}`, perf));
+    }
     return lines.join('\n');
   }
 }
