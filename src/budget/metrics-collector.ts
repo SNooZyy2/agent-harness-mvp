@@ -190,26 +190,32 @@ export class MetricsCollector {
   }
 
   private computeFindingsPerAgent(sessionId?: number): number | null {
-    const sql = sessionId !== undefined
-      ? 'SELECT COUNT(*) as agents, COUNT(DISTINCT actual_model) as distinct_models FROM routing_decisions WHERE session_id = ?'
-      : 'SELECT COUNT(*) as agents, COUNT(DISTINCT actual_model) as distinct_models FROM routing_decisions';
-    const row = sessionId !== undefined
-      ? this.db.db.prepare(sql).get(sessionId) as { agents: number; distinct_models: number }
-      : this.db.db.prepare(sql).get() as { agents: number; distinct_models: number };
-    if (!row || row.agents === 0) return null;
+    // ADR-005: COUNT(findings) / COUNT(dispatches) — dispatches = total routing decisions
+    const dispatchSql = sessionId !== undefined
+      ? 'SELECT COUNT(*) as dispatches FROM routing_decisions WHERE session_id = ?'
+      : 'SELECT COUNT(*) as dispatches FROM routing_decisions';
+    const dispatchRow = sessionId !== undefined
+      ? this.db.db.prepare(dispatchSql).get(sessionId) as { dispatches: number }
+      : this.db.db.prepare(dispatchSql).get() as { dispatches: number };
+    if (!dispatchRow || dispatchRow.dispatches === 0) return null;
     const trajSql = sessionId !== undefined
       ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ?'
       : 'SELECT COUNT(*) as cnt FROM sona_trajectories';
     const trajRow = sessionId !== undefined
       ? this.db.db.prepare(trajSql).get(sessionId) as { cnt: number }
       : this.db.db.prepare(trajSql).get() as { cnt: number };
-    return row.distinct_models > 0 ? trajRow.cnt / row.distinct_models : null;
+    return trajRow.cnt / dispatchRow.dispatches;
   }
 
   private computeFindingsPer1kTokens(sessionId?: number): number | null {
     const overheadTokens = this.computeOverheadTokens(sessionId);
     if (overheadTokens === null || overheadTokens === 0) return null;
-    const trajectories = this.db.getTrajectoryCount();
-    return (trajectories / overheadTokens) * 1000;
+    const trajSql = sessionId !== undefined
+      ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ?'
+      : 'SELECT COUNT(*) as cnt FROM sona_trajectories';
+    const trajRow = sessionId !== undefined
+      ? this.db.db.prepare(trajSql).get(sessionId) as { cnt: number }
+      : this.db.db.prepare(trajSql).get() as { cnt: number };
+    return (trajRow.cnt / overheadTokens) * 1000;
   }
 }

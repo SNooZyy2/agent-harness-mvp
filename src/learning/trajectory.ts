@@ -190,7 +190,7 @@ export class TrajectoryRecorder {
     try {
       const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
       this.harnessDb.db.prepare(`
-        UPDATE ewc_state SET trajectory_count = ?, updated_at = datetime('now') WHERE id = 1
+        UPDATE ewc_state SET task_count = ?, last_consolidated = CAST(strftime('%s', 'now') AS INTEGER) WHERE id = 1
       `).run(stats.trajectoryCount ?? this.trajectoryCount);
     } catch {
       // Non-fatal

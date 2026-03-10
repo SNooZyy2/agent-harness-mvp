@@ -45,13 +45,13 @@ CREATE TABLE IF NOT EXISTS routing_decisions (
   timestamp INTEGER NOT NULL
 );
 
--- ADR-003: EWC state (single-row)
+-- ADR-003: EWC state (single-row, schema per ADR-003 §harness.db)
 CREATE TABLE IF NOT EXISTS ewc_state (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   fisher_diagonal BLOB,
   parameter_means BLOB,
-  trajectory_count INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  task_count INTEGER DEFAULT 0,
+  last_consolidated INTEGER
 );
 
 -- ADR-004: Routing divergence tracking
@@ -109,7 +109,7 @@ export function openHarnessDb(dbPath: string): HarnessDb {
 
   // Initialize EWC state row if not present
   db.prepare(
-    'INSERT OR IGNORE INTO ewc_state (id, trajectory_count) VALUES (1, 0)'
+    'INSERT OR IGNORE INTO ewc_state (id, task_count) VALUES (1, 0)'
   ).run();
 
   return {
