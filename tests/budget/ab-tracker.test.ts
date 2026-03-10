@@ -140,6 +140,27 @@ describe('ABTracker (ADR-008 Tier 3 A/B testing)', () => {
     expect(row).toBeDefined();
   });
 
+  it('persists stats with null sessionId without error', () => {
+    tracker.recordDecision({
+      population: 'learned',
+      predictedModel: 'sonnet',
+      actualModel: 'sonnet',
+      success: true,
+      sessionId: 1,
+    });
+    // Should not throw when sessionId is null
+    expect(() => tracker.persistStats(null)).not.toThrow();
+
+    const rows = db.db.prepare(
+      "SELECT session_id, metric_name, metric_value FROM harness_metrics WHERE metric_name LIKE 'ab.%'"
+    ).all() as Array<{ session_id: number | null; metric_name: string; metric_value: number | null }>;
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    // All rows should have null session_id
+    for (const row of rows) {
+      expect(row.session_id).toBeNull();
+    }
+  });
+
   it('persists delta to harness_metrics', () => {
     // Fill both populations to 50
     for (let i = 0; i < 50; i++) {

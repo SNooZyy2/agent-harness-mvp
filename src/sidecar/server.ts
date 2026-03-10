@@ -262,7 +262,13 @@ export class SidecarServer {
       this.memoryCeiling = null;
     }
 
-    // Write final HNSW snapshot before closing DB (ADR-001 shutdown step 2)
+    // Stop worker daemon first — flushes SONA via forceLearn before HNSW snapshot (ADR-001 shutdown order)
+    if (this.workerDaemon) {
+      this.workerDaemon.stop();
+      this.workerDaemon = null;
+    }
+
+    // Write final HNSW snapshot after SONA flush, before closing DB (ADR-001 shutdown step 2)
     if (this.harnessDb && this.router) {
       try {
         const vectorCount = this.router.getVectorCount();
@@ -272,12 +278,6 @@ export class SidecarServer {
           ).run(Buffer.alloc(0), vectorCount);
         }
       } catch { /* non-fatal */ }
-    }
-
-    // Stop worker daemon (flushes SONA via forceLearn before stopping)
-    if (this.workerDaemon) {
-      this.workerDaemon.stop();
-      this.workerDaemon = null;
     }
 
     if (this.recorder) {
@@ -391,6 +391,27 @@ export class SidecarServer {
     // 4. Resume memory ceiling checks
     if (this.memoryCeiling) {
       this.memoryCeiling.startPeriodicCheck();
+    }
+
+    // 5. Recreate WorkerDaemon if sleep() nulled it (ADR-001 Wake lifecycle)
+    if (!this.workerDaemon) {
+      this.workerDaemon = new WorkerDaemon({
+        getSonaEngine: () => this.recorder?.getSonaEngine() ?? null,
+        getHealthLevel: () => this.healthManager.level,
+        getInFlightCount: () => this.inFlightRegistry.getActiveCount(),
+        onConsolidation: () => {
+          if (this.patternRegistrar && this.recorder) {
+            const sona = this.recorder.getSonaEngine();
+            if (sona) {
+              const patterns = sona.getPatterns();
+              if (patterns.length > 0) {
+                this.patternRegistrar.registerPatterns(patterns);
+              }
+            }
+          }
+        },
+      });
+      this.workerDaemon.start();
     }
 
     this._state = 'running';

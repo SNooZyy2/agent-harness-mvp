@@ -73,15 +73,16 @@ export class ExitGateValidator {
   }
 
   private checkWorkflowSeparation(): ExitCriterion {
+    // Check actual routing pattern distinctness: sessions must use >=2 distinct routing strategies (basis values)
     const row = this.db.db.prepare(
-      "SELECT value FROM metadata WHERE key = 'workflow_separation'"
-    ).get() as { value: string } | undefined;
-    const active = row?.value === 'true';
+      "SELECT COUNT(DISTINCT basis) as distinct_patterns FROM routing_decisions"
+    ).get() as { distinct_patterns: number };
+    const distinctPatterns = row.distinct_patterns;
     return {
       name: 'workflow_separation',
-      passed: active,
-      value: active ? 1 : 0,
-      threshold: 1,
+      passed: distinctPatterns >= 2,
+      value: distinctPatterns,
+      threshold: 2,
     };
   }
 
@@ -99,8 +100,9 @@ export class ExitGateValidator {
   }
 
   private checkSessionCount(): ExitCriterion {
+    // Count all sessions with any metric, not just those with degradation.level
     const row = this.db.db.prepare(
-      "SELECT COUNT(DISTINCT session_id) as cnt FROM harness_metrics WHERE metric_name = 'degradation.level'"
+      "SELECT COUNT(DISTINCT session_id) as cnt FROM harness_metrics WHERE session_id IS NOT NULL"
     ).get() as { cnt: number };
     const count = row.cnt;
     return {
@@ -113,7 +115,7 @@ export class ExitGateValidator {
 
   private checkDegradationStability(): ExitCriterion {
     const rows = this.db.db.prepare(
-      "SELECT session_id, metric_value FROM harness_metrics WHERE metric_name = 'degradation.level' AND metric_value IS NOT NULL GROUP BY session_id"
+      "SELECT session_id, MIN(metric_value) as metric_value FROM harness_metrics WHERE metric_name = 'degradation.level' AND metric_value IS NOT NULL GROUP BY session_id"
     ).all() as Array<{ session_id: number; metric_value: number }>;
 
     if (rows.length === 0) {

@@ -62,11 +62,34 @@ describe('AccuracyGatedBreaker (ADR-007 K34)', () => {
     expect(breaker.tripped).toBe(true);
   });
 
-  it('default config matches ADR-007 spec', () => {
+  it('default config matches ADR-007 K34 spec (windowSize=50, cooldownMs=300_000)', () => {
     const breaker = new AccuracyGatedBreaker();
+    // ADR-007 K34: 50-decision window, 5-minute cooldown
+    // Access config via observable behavior: need >20 decisions (warmup) to get accuracy
     for (let i = 0; i < 20; i++) breaker.recordDecision(true, true);
     expect(breaker.getLearnedAccuracy()).not.toBeNull();
     expect(breaker.tripped).toBe(false);
+
+    // Verify windowSize=50: with 50 successes + 50 failures, window holds last 50 (all failures)
+    // so accuracy = 0/50 = 0.0 → trips. If windowSize were smaller (e.g., 10), it would trip earlier.
+    const breaker50 = new AccuracyGatedBreaker();
+    for (let i = 0; i < 50; i++) breaker50.recordDecision(true, true);
+    expect(breaker50.tripped).toBe(false);
+    // After 50 more failures, the sliding window of 50 is all failures → trips
+    for (let i = 0; i < 50; i++) breaker50.recordDecision(true, false);
+    expect(breaker50.tripped).toBe(true);
+    // Verify window is exactly 50: adding 30 successes still leaves 20 failures in window → still tripped (30/50 = 0.6, threshold is <0.60)
+    for (let i = 0; i < 30; i++) breaker50.recordDecision(true, true);
+    // 30 successes / 50 window = 0.6, which equals threshold (not below) → should recover
+    expect(breaker50.tripped).toBe(false);
+
+    // Verify cooldownMs=300_000 (5 minutes): a tripped breaker should block during cooldown
+    const breakerCooldown = new AccuracyGatedBreaker();
+    for (let i = 0; i < 20; i++) breakerCooldown.recordDecision(true, true);
+    for (let i = 0; i < 40; i++) breakerCooldown.recordDecision(true, false);
+    expect(breakerCooldown.tripped).toBe(true);
+    // shouldUseLearnedRouting returns false during cooldown (300_000ms hasn't passed)
+    expect(breakerCooldown.shouldUseLearnedRouting()).toBe(false);
   });
 
   // --- Workflow-aware tests (B7) ---

@@ -34,9 +34,10 @@ describe('ExitGateValidator (ADR-008 Phase 3 exit criteria)', () => {
       insertMetric(db, i, 'degradation.level', 4);
     }
 
-    // Mark WASM as loaded and workflow separation active
+    // Mark WASM as loaded and workflow separation with distinct routing patterns
     db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
-    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('workflow_separation', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
 
     const result = validator.validate();
     expect(result.passed).toBe(true);
@@ -56,7 +57,8 @@ describe('ExitGateValidator (ADR-008 Phase 3 exit criteria)', () => {
     }
     for (let i = 1; i <= 55; i++) insertMetric(db, i, 'degradation.level', 4);
     db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
-    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('workflow_separation', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
 
     const result = validator.validate();
     expect(result.passed).toBe(false);
@@ -70,7 +72,8 @@ describe('ExitGateValidator (ADR-008 Phase 3 exit criteria)', () => {
     // Only 30 sessions
     for (let i = 1; i <= 30; i++) insertMetric(db, i, 'degradation.level', 4);
     db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
-    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('workflow_separation', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
 
     const result = validator.validate();
     expect(result.passed).toBe(false);
@@ -82,7 +85,8 @@ describe('ExitGateValidator (ADR-008 Phase 3 exit criteria)', () => {
   it('fails when WASM is not loaded', () => {
     setupPassingAB(db, abTracker);
     for (let i = 1; i <= 55; i++) insertMetric(db, i, 'degradation.level', 4);
-    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('workflow_separation', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
     // No wasm_loaded metadata
 
     const result = validator.validate();
@@ -98,7 +102,8 @@ describe('ExitGateValidator (ADR-008 Phase 3 exit criteria)', () => {
     for (let i = 1; i <= 45; i++) insertMetric(db, i, 'degradation.level', 4);
     for (let i = 46; i <= 50; i++) insertMetric(db, i, 'degradation.level', 2);
     db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
-    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('workflow_separation', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
 
     const result = validator.validate();
     expect(result.passed).toBe(false);
@@ -111,13 +116,59 @@ describe('ExitGateValidator (ADR-008 Phase 3 exit criteria)', () => {
     setupPassingAB(db, abTracker);
     for (let i = 1; i <= 55; i++) insertMetric(db, i, 'degradation.level', 4);
     db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
-    // No workflow_separation metadata
+    // Only one routing pattern — no separation
+    insertRoutingDecision(db, 1, 'fallback', 'sonnet', 'sonnet');
 
     const result = validator.validate();
     expect(result.passed).toBe(false);
     const wfCriterion = result.criteria.find(c => c.name === 'workflow_separation');
     expect(wfCriterion).toBeDefined();
     expect(wfCriterion!.passed).toBe(false);
+  });
+
+  // --- GROUP BY edge case (m2) ---
+
+  it('checkDegradationStability uses MIN for multi-record sessions', () => {
+    setupPassingAB(db, abTracker);
+    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
+
+    // Session 1: two records — level 4 and level 2. MIN = 2 (below 3).
+    insertMetric(db, 1, 'degradation.level', 4);
+    insertMetric(db, 1, 'degradation.level', 2);
+    // Sessions 2-51: all level 4
+    for (let i = 2; i <= 51; i++) insertMetric(db, i, 'degradation.level', 4);
+
+    const result = validator.validate();
+    const stabilityCriterion = result.criteria.find(c => c.name === 'degradation_stability');
+    expect(stabilityCriterion).toBeDefined();
+    // 1 out of 51 sessions below level 3 = ~1.96% <= 5%, should pass
+    expect(stabilityCriterion!.passed).toBe(true);
+    // The value should reflect MIN aggregation: session 1 has MIN=2, counted as below level 3
+    expect(stabilityCriterion!.value).toBeCloseTo(1 / 51, 3);
+  });
+
+  it('checkDegradationStability fails when MIN across multi-record sessions drops below level 3', () => {
+    setupPassingAB(db, abTracker);
+    db.db.prepare("INSERT INTO metadata (key, value) VALUES ('wasm_loaded', 'true')").run();
+    insertRoutingDecision(db, 1, 'sona', 'sonnet', 'sonnet');
+    insertRoutingDecision(db, 2, 'fallback', 'haiku', 'haiku');
+
+    // 10 sessions with mixed records where MIN is below 3
+    for (let i = 1; i <= 10; i++) {
+      insertMetric(db, i, 'degradation.level', 4);
+      insertMetric(db, i, 'degradation.level', 1);
+    }
+    // 40 sessions with level 4
+    for (let i = 11; i <= 50; i++) insertMetric(db, i, 'degradation.level', 4);
+
+    const result = validator.validate();
+    const stabilityCriterion = result.criteria.find(c => c.name === 'degradation_stability');
+    expect(stabilityCriterion).toBeDefined();
+    // 10 out of 50 = 20% > 5%, should fail
+    expect(stabilityCriterion!.passed).toBe(false);
+    expect(stabilityCriterion!.value).toBeCloseTo(0.2, 3);
   });
 
   // --- Result structure ---
@@ -150,4 +201,10 @@ function setupPassingAB(db: HarnessDb, abTracker: ABTracker) {
   for (let i = 0; i < 50; i++) {
     abTracker.recordDecision({ population: 'baseline', predictedModel: 'haiku', actualModel: 'haiku', success: i < 30, sessionId: 1 });
   }
+}
+
+function insertRoutingDecision(db: HarnessDb, sessionId: number, basis: string, recommended: string, actual: string) {
+  db.db.prepare(
+    'INSERT INTO routing_decisions (session_id, recommended_model, actual_model, confidence, basis, timestamp) VALUES (?, ?, ?, 0.8, ?, ?)'
+  ).run(sessionId, recommended, actual, basis, Date.now());
 }
