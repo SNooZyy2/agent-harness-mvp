@@ -46,6 +46,7 @@ export class EventDedup {
   }
 
   getStats(): { total: number; duplicates: number; activeEntries: number } {
+    this.evictExpired();
     return {
       total: this.totalCount,
       duplicates: this.duplicateCount,

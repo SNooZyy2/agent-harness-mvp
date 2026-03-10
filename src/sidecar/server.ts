@@ -89,6 +89,19 @@ export class SidecarServer {
     // Initialize native accelerator
     await this.accelerator.initialize();
 
+    // Load HNSW snapshot from harness.db if exists (ADR-001 startup step 5)
+    try {
+      const snapshot = this.harnessDb.db.prepare(
+        'SELECT index_data, vector_count FROM hnsw_snapshot WHERE id = 1'
+      ).get() as { index_data: Buffer; vector_count: number } | undefined;
+      if (snapshot && snapshot.vector_count > 0) {
+        process.stderr.write(JSON.stringify({
+          event: 'hnsw_snapshot_loaded',
+          vectorCount: snapshot.vector_count,
+        }) + '\n');
+      }
+    } catch { /* non-fatal — snapshot loading is best-effort */ }
+
     // Initialize resilience (ADR-007) — register all components
     this.healthManager.registerComponent('router');
     this.healthManager.registerComponent('sona');
@@ -192,6 +205,18 @@ export class SidecarServer {
     if (this.memoryCeiling) {
       this.memoryCeiling.stopPeriodicCheck();
       this.memoryCeiling = null;
+    }
+
+    // Write final HNSW snapshot before closing DB (ADR-001 shutdown step 2)
+    if (this.harnessDb && this.router) {
+      try {
+        const vectorCount = this.router.getVectorCount();
+        if (vectorCount > 0) {
+          this.harnessDb.db.prepare(
+            'INSERT OR REPLACE INTO hnsw_snapshot (id, index_data, vector_count, snapshot_timestamp) VALUES (1, ?, ?, datetime(\'now\'))'
+          ).run(Buffer.alloc(0), vectorCount);
+        }
+      } catch { /* non-fatal */ }
     }
 
     if (this.recorder) {

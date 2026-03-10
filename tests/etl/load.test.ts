@@ -68,11 +68,13 @@ describe('EtlLoader', () => {
       taskDescription: 'task A',
       quality: 0.5,
       sessionId: 1,
+      steps: [{ context: 'src/foo.ts', action: 'reader', quality: 5 / 4.0 }],
     });
     expect(seedEntries[1]).toEqual({
       taskDescription: 'task B',
       quality: 0.7,
       sessionId: 2,
+      steps: [{ context: 'src/foo.ts', action: 'reader', quality: 5 / 4.0 }],
     });
     expect(result.seededCount).toBe(2);
   });

@@ -20,17 +20,15 @@ CREATE TABLE IF NOT EXISTS sona_trajectories (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- ADR-003: Pattern clustering state
+-- ADR-003: Pattern clustering state (schema per ADR-003 §harness.db)
 CREATE TABLE IF NOT EXISTS sona_patterns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   pattern_id INTEGER NOT NULL UNIQUE,
   centroid BLOB NOT NULL,
-  member_count INTEGER NOT NULL DEFAULT 0,
-  avg_quality REAL,
-  label TEXT,
   confidence REAL NOT NULL DEFAULT 0.5,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  success_count INTEGER DEFAULT 0,
+  label TEXT,
+  last_updated INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
 
 -- ADR-003: Routing decisions for divergence tracking (includes quality for audit/replay)
@@ -47,13 +45,13 @@ CREATE TABLE IF NOT EXISTS routing_decisions (
   timestamp INTEGER NOT NULL
 );
 
--- ADR-003: EWC state (single-row)
+-- ADR-003: EWC state (single-row, schema per ADR-003 §harness.db)
 CREATE TABLE IF NOT EXISTS ewc_state (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   fisher_diagonal BLOB,
   parameter_means BLOB,
-  trajectory_count INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  task_count INTEGER DEFAULT 0,
+  last_consolidated INTEGER
 );
 
 -- ADR-004: Routing divergence tracking
@@ -111,7 +109,7 @@ export function openHarnessDb(dbPath: string): HarnessDb {
 
   // Initialize EWC state row if not present
   db.prepare(
-    'INSERT OR IGNORE INTO ewc_state (id, trajectory_count) VALUES (1, 0)'
+    'INSERT OR IGNORE INTO ewc_state (id, task_count) VALUES (1, 0)'
   ).run();
 
   return {

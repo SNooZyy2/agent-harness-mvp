@@ -19,8 +19,7 @@ export interface LearnedPattern {
   readonly centroid: Float32Array;
   readonly confidence: number;
   readonly label: string;
-  readonly memberCount: number;
-  readonly avgQuality: number;
+  readonly successCount: number;
 }
 
 export interface RegistrationResult {
@@ -47,15 +46,14 @@ export class PatternRegistrar {
     let skipped = 0;
 
     const upsertStmt = this.harnessDb.db.prepare(`
-      INSERT INTO sona_patterns (pattern_id, centroid, confidence, label, member_count, avg_quality, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+      INSERT INTO sona_patterns (pattern_id, centroid, confidence, label, success_count, last_updated)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(pattern_id) DO UPDATE SET
         centroid = excluded.centroid,
         confidence = excluded.confidence,
         label = excluded.label,
-        member_count = excluded.member_count,
-        avg_quality = excluded.avg_quality,
-        updated_at = datetime('now')
+        success_count = excluded.success_count,
+        last_updated = excluded.last_updated
     `);
 
     const registerAll = this.harnessDb.db.transaction(() => {
@@ -70,13 +68,14 @@ export class PatternRegistrar {
 
         // Persist to harness.db
         const centroidBlob = Buffer.from(pattern.centroid.buffer);
+        const now = Math.floor(Date.now() / 1000);
         upsertStmt.run(
           pattern.patternId,
           centroidBlob,
           pattern.confidence,
           pattern.label,
-          pattern.memberCount,
-          pattern.avgQuality,
+          pattern.successCount,
+          now,
         );
 
         registered++;

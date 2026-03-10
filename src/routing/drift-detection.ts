@@ -64,6 +64,7 @@ export class DriftDetector {
   }
 
   getStats(): DriftStats {
+    this.evictExpired();
     return {
       total: this.total,
       confirmed: this.confirmed,

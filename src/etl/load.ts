@@ -1,5 +1,5 @@
 import type { TransformedTrajectory } from './transform.js';
-import type { SeedEntry, ColdStartResult } from '../learning/cold-start.js';
+import type { SeedEntry, SeedStep, ColdStartResult } from '../learning/cold-start.js';
 
 /**
  * ETL Load (ADR-008 Part 7).
@@ -49,6 +49,11 @@ export class EtlLoader {
       taskDescription: traj.taskDescription,
       quality: traj.quality,
       sessionId: traj.sessionId,
+      steps: traj.steps.map((step): SeedStep => ({
+        context: step.filePath,
+        action: step.retroactiveAgentType,
+        quality: step.weightedSeverity / 4.0,
+      })),
     }));
 
     const result = this.seeder.seed(seedEntries);

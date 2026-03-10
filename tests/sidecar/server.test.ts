@@ -88,8 +88,11 @@ describe('SidecarServer', () => {
     });
     await server.start();
 
-    const pid = fs.readFileSync(path.join(dir, 'harness.pid'), 'utf-8').trim();
-    expect(parseInt(pid, 10)).toBe(process.pid);
+    const pidFileContent = fs.readFileSync(path.join(dir, 'harness.pid'), 'utf-8').trim();
+    // ADR-007 Part 5: PID:PORT format
+    const [pidStr, portStr] = pidFileContent.split(':');
+    expect(parseInt(pidStr, 10)).toBe(process.pid);
+    expect(parseInt(portStr, 10)).toBe(testPort);
   });
 
   it('removes PID file on stop', async () => {
