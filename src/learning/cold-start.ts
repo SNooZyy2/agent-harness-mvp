@@ -36,6 +36,7 @@ export interface ColdStartResult {
 interface SonaEngineLike {
   beginTrajectory(activations: number[]): number;
   endTrajectory(trajId: number, quality: number): void;
+  addStep?(trajId: number, step: { context: string; action: string; quality: number }): void;
   forceLearn(): void;
   getStats(): string;
 }
@@ -82,7 +83,7 @@ export class ColdStartSeeder {
   seed(entries: ReadonlyArray<SeedEntry>): ColdStartResult {
     const start = performance.now();
     let seededCount = 0;
-    const skippedCount = 0;
+    let skippedCount = 0;
 
     if (entries.length === 0) {
       return { seededCount: 0, skippedCount: 0, durationMs: 0, patternsExtracted: 0 };
@@ -96,6 +97,10 @@ export class ColdStartSeeder {
     // Use a transaction for atomic batch insert (ADR-001: atomic writes)
     const insertAll = this.harnessDb.db.transaction(() => {
       for (const entry of entries) {
+        if (!entry.taskDescription) {
+          skippedCount++;
+          continue;
+        }
         const discountedQuality = Math.max(0, Math.min(1, entry.quality * COLD_START_DISCOUNT));
 
         // Submit to SONA if available
@@ -103,6 +108,15 @@ export class ColdStartSeeder {
           try {
             const activations = hashActivations(entry.taskDescription);
             const trajId = this.sonaEngine.beginTrajectory(activations);
+            if (entry.steps && this.sonaEngine.addStep) {
+              for (const step of entry.steps) {
+                this.sonaEngine.addStep(trajId, {
+                  context: step.context,
+                  action: step.action,
+                  quality: step.quality,
+                });
+              }
+            }
             this.sonaEngine.endTrajectory(trajId, discountedQuality);
           } catch {
             // SONA failure is non-fatal

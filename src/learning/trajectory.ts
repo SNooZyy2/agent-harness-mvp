@@ -236,7 +236,7 @@ export class TrajectoryRecorder {
   private persistPatterns(): void {
     if (!this.sonaEngine) return;
     const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
-    const patterns = (stats.patterns as Array<{ patternId: number; centroid: number[]; confidence: number }> | undefined) ?? [];
+    const patterns = (stats.patterns as Array<{ patternId: number; centroid: number[]; confidence: number; successCount?: number }> | undefined) ?? [];
     if (patterns.length === 0) return;
 
     const upsertStmt = this.harnessDb.db.prepare(`
@@ -251,7 +251,7 @@ export class TrajectoryRecorder {
     const now = Math.floor(Date.now() / 1000);
     for (const p of patterns) {
       const centroidBlob = Buffer.from(new Float32Array(p.centroid).buffer);
-      upsertStmt.run(p.patternId, centroidBlob, p.confidence, 0, now);
+      upsertStmt.run(p.patternId, centroidBlob, p.confidence, p.successCount ?? 0, now);
     }
   }
 }
