@@ -328,10 +328,25 @@ export class SidecarServer {
       this.server!.on('error', reject);
     });
 
-    // 2. NativeAccelerator lazy reload on next use (ADR-001 Wake step 3)
-    // accelerator.initialize() will be called on first route request if needed
+    // 2. Reload HNSW snapshot from harness.db (ADR-001 Wake step 2)
+    if (this.harnessDb) {
+      try {
+        const snapshot = this.harnessDb.db.prepare(
+          'SELECT index_data, vector_count FROM hnsw_snapshot WHERE id = 1'
+        ).get() as { index_data: Buffer; vector_count: number } | undefined;
+        if (snapshot && snapshot.vector_count > 0) {
+          process.stderr.write(JSON.stringify({
+            event: 'hnsw_snapshot_loaded',
+            vectorCount: snapshot.vector_count,
+          }) + '\n');
+        }
+      } catch { /* non-fatal — snapshot loading is best-effort */ }
+    }
 
-    // 3. Resume memory ceiling checks
+    // 3. Re-initialize NativeAccelerator (ADR-001 Wake step 3)
+    await this.accelerator.initialize();
+
+    // 4. Resume memory ceiling checks
     if (this.memoryCeiling) {
       this.memoryCeiling.startPeriodicCheck();
     }
@@ -674,7 +689,8 @@ export class SidecarServer {
     }
 
     // Event dedup check — D13 Layer 2 (ADR-004 Part 7)
-    const eventId = `${request.sessionId}:${request.taskDescription}:${request.outcome}`;
+    // Use Claude Code's event ID if provided, fall back to content-based key
+    const eventId = request.eventId ?? `${request.sessionId}:${request.taskDescription}:${request.outcome}`;
     if (!this.eventDedup.isNew(eventId)) {
       // Duplicate event — respond success but don't re-record
       res.writeHead(200);

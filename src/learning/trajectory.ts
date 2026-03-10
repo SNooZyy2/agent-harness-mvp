@@ -103,8 +103,8 @@ export class TrajectoryRecorder {
 
     // Record to harness.db — atomic transaction for multi-table writes (ADR-001)
     const trajectoryStmt = this.harnessDb.db.prepare(`
-      INSERT INTO sona_trajectories (session_id, task_description, model, quality, outcome, duration_ms)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO sona_trajectories (trajectory_id, session_id, task_description, model, quality, outcome, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
     const decisionStmt = this.harnessDb.db.prepare(`
       INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, quality, confidence, basis, diverged, is_shadow, timestamp)
@@ -117,6 +117,7 @@ export class TrajectoryRecorder {
 
     const recordAll = this.harnessDb.db.transaction(() => {
       const result = trajectoryStmt.run(
+        sonaTrajectoryId ?? 0,
         request.sessionId ?? null,
         request.taskDescription,
         request.model,
@@ -237,22 +238,23 @@ export class TrajectoryRecorder {
   private persistPatterns(): void {
     if (!this.sonaEngine) return;
     const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
-    const patterns = (stats.patterns as Array<{ patternId: number; centroid: number[]; confidence: number; successCount?: number }> | undefined) ?? [];
+    const patterns = (stats.patterns as Array<{ patternId: number; centroid: number[]; confidence: number; successCount?: number; label?: string }> | undefined) ?? [];
     if (patterns.length === 0) return;
 
     const upsertStmt = this.harnessDb.db.prepare(`
-      INSERT INTO sona_patterns (pattern_id, centroid, confidence, success_count, last_updated)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO sona_patterns (pattern_id, centroid, confidence, success_count, label, last_updated)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(pattern_id) DO UPDATE SET
         centroid = excluded.centroid,
         confidence = excluded.confidence,
         success_count = excluded.success_count,
+        label = COALESCE(excluded.label, sona_patterns.label),
         last_updated = excluded.last_updated
     `);
     const now = Math.floor(Date.now() / 1000);
     for (const p of patterns) {
       const centroidBlob = Buffer.from(new Float32Array(p.centroid).buffer);
-      upsertStmt.run(p.patternId, centroidBlob, p.confidence, p.successCount ?? 0, now);
+      upsertStmt.run(p.patternId, centroidBlob, p.confidence, p.successCount ?? 0, p.label ?? null, now);
     }
   }
 }

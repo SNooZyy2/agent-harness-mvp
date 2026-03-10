@@ -12,6 +12,7 @@ interface HooksConfig {
     readonly PreToolUse: readonly HookEntry[];
     readonly PostToolUse: readonly HookEntry[];
     readonly SessionStart: readonly HookEntry[];
+    readonly Stop: readonly HookEntry[];
   };
 }
 
@@ -59,6 +60,14 @@ export function generateHooksConfig(harnessDir?: string): HooksConfig {
           matcher: '',
           type: 'command',
           command: `${dirRef}/init.sh`,
+          timeout: 5000,
+        },
+      ],
+      Stop: [
+        {
+          matcher: '',
+          type: 'command',
+          command: `${dirRef}/shutdown.sh`,
           timeout: 5000,
         },
       ],

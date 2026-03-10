@@ -66,14 +66,14 @@ export class EwcManager implements EwcManagerLike {
     }
   }
 
-  computePenalty(_currentWeights: number[], proposedWeights: number[]): number {
+  computePenalty(currentWeights: number[], proposedWeights: number[]): number {
     if (this.snapshots.length === 0) return 0;
 
     let totalPenalty = 0;
     for (const snapshot of this.snapshots) {
-      const len = Math.min(proposedWeights.length, snapshot.weights.length);
+      const len = Math.min(proposedWeights.length, snapshot.weights.length, currentWeights.length);
       for (let i = 0; i < len; i++) {
-        const diff = proposedWeights[i]! - snapshot.weights[i]!;
+        const diff = proposedWeights[i]! - currentWeights[i]!;
         totalPenalty += snapshot.fisherDiagonal[i]! * diff * diff;
       }
     }

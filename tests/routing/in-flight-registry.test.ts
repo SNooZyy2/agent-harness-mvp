@@ -37,11 +37,27 @@ describe('InFlightRegistry — D13 Layer 1 (ADR-004 Part 6)', () => {
     expect(registry.checkAndRegister('s2', 'file.ts', 'SURFACE')).toBe('dispatch');
   });
 
-  it('complete removes entry', () => {
+  it('complete marks entry with explicit status (ADR-004 D13)', () => {
     const registry = new InFlightRegistry();
     registry.checkAndRegister('s1', 'file.ts', 'SURFACE');
     expect(registry.complete('s1', 'file.ts', 'SURFACE')).toBe(true);
+    // Completed at same depth → skip (not dispatch), per D13 spec
+    expect(registry.checkAndRegister('s1', 'file.ts', 'SURFACE')).toBe('skip');
+  });
+
+  it('failed entry allows retry dispatch', () => {
+    const registry = new InFlightRegistry();
+    registry.checkAndRegister('s1', 'file.ts', 'SURFACE');
+    expect(registry.complete('s1', 'file.ts', 'SURFACE', 'failed')).toBe(true);
+    // Failed at same depth → allows retry
     expect(registry.checkAndRegister('s1', 'file.ts', 'SURFACE')).toBe('dispatch');
+  });
+
+  it('completed at SURFACE allows deepen to DEEP', () => {
+    const registry = new InFlightRegistry();
+    registry.checkAndRegister('s1', 'file.ts', 'SURFACE');
+    registry.complete('s1', 'file.ts', 'SURFACE');
+    expect(registry.checkAndRegister('s1', 'file.ts', 'DEEP')).toBe('deepen');
   });
 
   it('tracks active count', () => {

@@ -79,6 +79,7 @@ export interface LearnRequest {
   readonly hasHighSeverity?: boolean;
   readonly durationMs?: number;
   readonly isShadow?: boolean;
+  readonly eventId?: string;
 }
 
 export interface LearnResponse {

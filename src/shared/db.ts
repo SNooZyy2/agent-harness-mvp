@@ -9,7 +9,8 @@ export type { HarnessDb } from './types.js';
 const SCHEMA_SQL = `
 -- ADR-003: SONA trajectory recording
 CREATE TABLE IF NOT EXISTS sona_trajectories (
-  trajectory_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trajectory_id INTEGER NOT NULL DEFAULT 0,
   session_id INTEGER,
   task_description TEXT NOT NULL,
   model TEXT NOT NULL,
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS sona_patterns (
 -- ADR-003: Routing decisions for divergence tracking (includes quality for audit/replay)
 CREATE TABLE IF NOT EXISTS routing_decisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  trajectory_id INTEGER REFERENCES sona_trajectories(trajectory_id),
+  trajectory_id INTEGER REFERENCES sona_trajectories(id),
   session_id INTEGER,
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,

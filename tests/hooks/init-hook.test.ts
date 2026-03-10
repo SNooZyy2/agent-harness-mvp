@@ -54,7 +54,7 @@ describe('/init endpoint', () => {
   });
 
   it('returns dense format status with [HARNESS v1] prefix', async () => {
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain('[HARNESS v1] init');
@@ -72,7 +72,7 @@ describe('/init endpoint', () => {
       },
     });
 
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     const body = await res.text();
     expect(rebuildCalled).toBe(true);
     expect(body).toContain('symbols=42');
@@ -87,7 +87,7 @@ describe('/init endpoint', () => {
       },
     });
 
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     const body = await res.text();
     expect(loadCalled).toBe(true);
     expect(body).toContain('ewc_snapshots=3');
@@ -104,9 +104,9 @@ describe('/init endpoint', () => {
       },
     });
 
-    const res1 = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res1 = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     const body1 = await res1.text();
-    const res2 = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res2 = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     const body2 = await res2.text();
 
     expect(res1.status).toBe(200);
@@ -126,7 +126,7 @@ describe('/init endpoint', () => {
       },
     });
 
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain('[HARNESS v1] init');
@@ -136,7 +136,7 @@ describe('/init endpoint', () => {
 
   it('handles missing rebuilder gracefully', async () => {
     // No deps set — both rebuilder and ewcManager are null
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain('[HARNESS v1] init');
@@ -151,7 +151,7 @@ describe('/init endpoint', () => {
       },
     });
 
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain('symbols=20');
@@ -166,7 +166,7 @@ describe('/init endpoint', () => {
       },
     });
 
-    const res = await fetch(`http://localhost:${port}/init`, { method: 'POST' });
+    const res = await fetch(`http://127.0.0.1:${port}/init`, { method: 'POST' });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain('ewc_snapshots=error');
