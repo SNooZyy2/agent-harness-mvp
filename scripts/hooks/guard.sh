@@ -13,7 +13,7 @@ RESULT=$(printf '%s' "$INPUT" | curl -s --max-time 1 \
 
 if [ $? -eq 0 ] && echo "$RESULT" | grep -q '"block":true'; then
   # Extract the dense [GUARD] field from the JSON response (ADR-002)
-  DENSE=$(echo "$RESULT" | grep -o '"dense":"[^"]*"' | sed 's/"dense":"//;s/"$//')
+  DENSE=$(echo "$RESULT" | grep -oP '"dense":"\K(?:[^"\\]|\\.)*(?=")')
   if [ -n "$DENSE" ]; then
     echo "$DENSE"
   else
