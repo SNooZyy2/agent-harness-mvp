@@ -20,17 +20,15 @@ CREATE TABLE IF NOT EXISTS sona_trajectories (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- ADR-003: Pattern clustering state
+-- ADR-003: Pattern clustering state (schema per ADR-003 §harness.db)
 CREATE TABLE IF NOT EXISTS sona_patterns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   pattern_id INTEGER NOT NULL UNIQUE,
   centroid BLOB NOT NULL,
-  member_count INTEGER NOT NULL DEFAULT 0,
-  avg_quality REAL,
-  label TEXT,
   confidence REAL NOT NULL DEFAULT 0.5,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  success_count INTEGER DEFAULT 0,
+  label TEXT,
+  last_updated INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
 
 -- ADR-003: Routing decisions for divergence tracking (includes quality for audit/replay)

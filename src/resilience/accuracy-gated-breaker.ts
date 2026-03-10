@@ -132,7 +132,7 @@ export class AccuracyGatedBreaker {
         workflow: key === GLOBAL_KEY ? null : key,
         accuracy,
         window: this.config.windowSize,
-        timestamp: new Date().toISOString(),
+        ts: Math.floor(Date.now() / 1000),
       }) + '\n');
     } else if (accuracy >= this.config.accuracyThreshold && this.trippedWorkflows.has(key)) {
       this.trippedWorkflows.delete(key);
@@ -141,7 +141,7 @@ export class AccuracyGatedBreaker {
         event: 'routing_circuit_closed',
         workflow: key === GLOBAL_KEY ? null : key,
         accuracy,
-        timestamp: new Date().toISOString(),
+        ts: Math.floor(Date.now() / 1000),
       }) + '\n');
     }
   }

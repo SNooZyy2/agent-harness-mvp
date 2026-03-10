@@ -224,7 +224,34 @@ export class TrajectoryRecorder {
       this.tickInterval = null;
     }
     if (this.sonaEngine) {
+      // ADR-003 shutdown steps: 1. forceLearn, 2. flush, 3. persist
       try { this.sonaEngine.forceLearn(); } catch { /* best-effort */ }
+      try { (this.sonaEngine as { flush?: () => void }).flush?.(); } catch { /* best-effort */ }
+      try { this.persistEwcState(); } catch { /* best-effort */ }
+      try { this.persistPatterns(); } catch { /* best-effort */ }
+    }
+  }
+
+  /** Persist current SONA patterns to sona_patterns table on shutdown. */
+  private persistPatterns(): void {
+    if (!this.sonaEngine) return;
+    const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
+    const patterns = (stats.patterns as Array<{ patternId: number; centroid: number[]; confidence: number }> | undefined) ?? [];
+    if (patterns.length === 0) return;
+
+    const upsertStmt = this.harnessDb.db.prepare(`
+      INSERT INTO sona_patterns (pattern_id, centroid, confidence, success_count, last_updated)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(pattern_id) DO UPDATE SET
+        centroid = excluded.centroid,
+        confidence = excluded.confidence,
+        success_count = excluded.success_count,
+        last_updated = excluded.last_updated
+    `);
+    const now = Math.floor(Date.now() / 1000);
+    for (const p of patterns) {
+      const centroidBlob = Buffer.from(new Float32Array(p.centroid).buffer);
+      upsertStmt.run(p.patternId, centroidBlob, p.confidence, 0, now);
     }
   }
 }

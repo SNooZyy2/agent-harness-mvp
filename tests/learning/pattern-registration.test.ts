@@ -27,16 +27,14 @@ function makeSamplePatterns() {
       centroid: new Float32Array(384).fill(0.01),
       confidence: 0.85,
       label: 'opus:security-audit',
-      memberCount: 15,
-      avgQuality: 0.9,
+      successCount: 15,
     },
     {
       patternId: 2,
       centroid: new Float32Array(384).fill(0.02),
       confidence: 0.72,
       label: 'sonnet:feature-impl',
-      memberCount: 20,
-      avgQuality: 0.7,
+      successCount: 20,
     },
   ];
 }
@@ -130,7 +128,7 @@ describe('PatternRegistrar (ADR-003 Part 7)', () => {
         pattern_id: number;
         confidence: number;
         label: string;
-        member_count: number;
+        success_count: number;
       }>;
       expect(rows).toHaveLength(2);
       expect(rows[0].confidence).toBeCloseTo(0.85, 2);
@@ -157,8 +155,7 @@ describe('PatternRegistrar (ADR-003 Part 7)', () => {
         centroid: taskEmbedding,
         confidence: 0.95,
         label: 'opus:custom-pattern',
-        memberCount: 10,
-        avgQuality: 0.85,
+        successCount: 10,
       }]);
 
       // Route after registration — should find the exact match
@@ -196,8 +193,7 @@ describe('PatternRegistrar (ADR-003 Part 7)', () => {
         centroid: new Float32Array(384).fill(0.01),
         confidence: 0.4, // Below threshold
         label: 'sonnet:low-conf',
-        memberCount: 2,
-        avgQuality: 0.3,
+        successCount: 2,
       }]);
 
       expect(result.registered).toBe(0);

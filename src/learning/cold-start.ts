@@ -12,11 +12,18 @@ import { hashActivations } from '../shared/hash-embed.js';
 
 export const COLD_START_DISCOUNT = 0.7;
 
+export interface SeedStep {
+  readonly context: string;
+  readonly action: string;
+  readonly quality: number;
+}
+
 export interface SeedEntry {
   readonly taskDescription: string;
   readonly quality: number;
   readonly model?: string;
   readonly sessionId?: number;
+  readonly steps?: ReadonlyArray<SeedStep>;
 }
 
 export interface ColdStartResult {

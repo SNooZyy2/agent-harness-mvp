@@ -189,15 +189,21 @@ export class MetricsCollector {
     return dups / total;
   }
 
-  private computeFindingsPerAgent(_sessionId?: number): number | null {
-    // Requires trajectory-level findings data; return null when not available
-    const row = this.db.db.prepare(
-      'SELECT COUNT(*) as agents, COUNT(DISTINCT actual_model) as distinct_models FROM routing_decisions'
-    ).get() as { agents: number; distinct_models: number };
+  private computeFindingsPerAgent(sessionId?: number): number | null {
+    const sql = sessionId !== undefined
+      ? 'SELECT COUNT(*) as agents, COUNT(DISTINCT actual_model) as distinct_models FROM routing_decisions WHERE session_id = ?'
+      : 'SELECT COUNT(*) as agents, COUNT(DISTINCT actual_model) as distinct_models FROM routing_decisions';
+    const row = sessionId !== undefined
+      ? this.db.db.prepare(sql).get(sessionId) as { agents: number; distinct_models: number }
+      : this.db.db.prepare(sql).get() as { agents: number; distinct_models: number };
     if (!row || row.agents === 0) return null;
-    // Use trajectory count as proxy for findings
-    const trajectories = this.db.getTrajectoryCount();
-    return row.distinct_models > 0 ? trajectories / row.distinct_models : null;
+    const trajSql = sessionId !== undefined
+      ? 'SELECT COUNT(*) as cnt FROM sona_trajectories WHERE session_id = ?'
+      : 'SELECT COUNT(*) as cnt FROM sona_trajectories';
+    const trajRow = sessionId !== undefined
+      ? this.db.db.prepare(trajSql).get(sessionId) as { cnt: number }
+      : this.db.db.prepare(trajSql).get() as { cnt: number };
+    return row.distinct_models > 0 ? trajRow.cnt / row.distinct_models : null;
   }
 
   private computeFindingsPer1kTokens(sessionId?: number): number | null {
