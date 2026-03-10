@@ -32,6 +32,12 @@ export function generateHooksConfig(harnessDir?: string): HooksConfig {
           command: `${dirRef}/pre-task.sh`,
           timeout: 2000,
         },
+        {
+          matcher: '^Bash$',
+          type: 'command',
+          command: `${dirRef}/guard.sh`,
+          timeout: 1000,
+        },
       ],
       PostToolUse: [
         {

@@ -30,6 +30,7 @@ import { MetricsCollector } from '../budget/metrics-collector.js';
 import { filterSlotsForAgent } from '../budget/slot-filter.js';
 import { getTierBudget } from '../budget/tier-budget.js';
 import { MemoryCeiling } from '../budget/memory-ceiling.js';
+import { ThreatDetectionService } from '../resilience/threat-detection.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
@@ -57,6 +58,7 @@ export class SidecarServer {
   private readonly tokenBudget = new TokenBudget();
   private metricsCollector: MetricsCollector | null = null;
   private memoryCeiling: MemoryCeiling | null = null;
+  private readonly threatDetection = new ThreatDetectionService();
   private divergenceCount = 0;
   private perCategoryDivergences = new Map<string, number>();
 
@@ -387,6 +389,9 @@ export class SidecarServer {
     if (method === 'POST' && url.pathname === '/record') {
       return this.handleBody(req, res, (body) => this.handleRecord(body, res));
     }
+    if (method === 'POST' && url.pathname === '/guard') {
+      return this.handleBody(req, res, (body) => this.handleGuard(body, res));
+    }
 
     res.writeHead(404);
     res.end(JSON.stringify({ error: 'not_found' }));
@@ -663,6 +668,48 @@ export class SidecarServer {
 
     res.writeHead(200);
     res.end(JSON.stringify({}));
+  }
+
+  /** ADR-002 Part 3: Guard hook — block dangerous bash commands. */
+  private handleGuard(body: string, res: http.ServerResponse): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(body) as Record<string, unknown>;
+    } catch (e) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_json', detail: (e as Error).message }));
+      return;
+    }
+
+    // Extract the command from tool_input or input field
+    const command = typeof parsed.tool_input === 'string'
+      ? parsed.tool_input
+      : typeof parsed.input === 'string'
+        ? parsed.input
+        : '';
+
+    try {
+      const result = this.threatDetection.detect(command);
+
+      if (result.block) {
+        const reason = result.reasons.join('; ');
+        const dense = `[GUARD] BLOCKED reason="${reason}" confidence=${result.confidence.toFixed(2)}`;
+        res.writeHead(200);
+        res.end(JSON.stringify({
+          block: true,
+          reason,
+          confidence: result.confidence,
+          dense,
+        }));
+      } else {
+        res.writeHead(200);
+        res.end(JSON.stringify({ block: false }));
+      }
+    } catch {
+      // Fail-open: if threat detection throws, allow the command
+      res.writeHead(200);
+      res.end(JSON.stringify({ block: false }));
+    }
   }
 
   private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {

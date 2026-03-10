@@ -40,9 +40,9 @@ describe('generateHooksConfig', () => {
     expect(config.hooks.PostToolUse[0].command).toContain('post-task.sh');
   });
 
-  it('has 3 hooks: pre-task, post-task, and record', () => {
+  it('has 4 hooks: pre-task, guard, post-task, and record', () => {
     const config = generateHooksConfig('/path/to/harness');
-    expect(config.hooks.PreToolUse).toHaveLength(1);
+    expect(config.hooks.PreToolUse).toHaveLength(2);
     expect(config.hooks.PostToolUse).toHaveLength(2);
   });
 
