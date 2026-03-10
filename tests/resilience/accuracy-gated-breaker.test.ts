@@ -20,7 +20,6 @@ describe('AccuracyGatedBreaker (ADR-007 K34)', () => {
 
   it('trips at 60% accuracy threshold', () => {
     const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
-    // 5 successes + 5 failures = 50% accuracy → should trip
     for (let i = 0; i < 5; i++) breaker.recordDecision(true, true);
     for (let i = 0; i < 5; i++) breaker.recordDecision(true, false);
     expect(breaker.tripped).toBe(true);
@@ -57,18 +56,82 @@ describe('AccuracyGatedBreaker (ADR-007 K34)', () => {
 
   it('uses sliding window of configured size', () => {
     const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
-    // 20 successes, then 10 failures
     for (let i = 0; i < 20; i++) breaker.recordDecision(true, true);
     for (let i = 0; i < 10; i++) breaker.recordDecision(true, false);
-    // Window of last 10 = all failures = 0% → tripped
     expect(breaker.tripped).toBe(true);
   });
 
   it('default config matches ADR-007 spec', () => {
     const breaker = new AccuracyGatedBreaker();
-    // Warmup with 20 decisions
     for (let i = 0; i < 20; i++) breaker.recordDecision(true, true);
     expect(breaker.getLearnedAccuracy()).not.toBeNull();
     expect(breaker.tripped).toBe(false);
+  });
+
+  // --- Workflow-aware tests (B7) ---
+
+  it('tracks accuracy separately per workflow prefix', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
+    // Research: all successes
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true, 'research');
+    // Coding: mostly failures
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'coding');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'coding');
+
+    expect(breaker.getLearnedAccuracy('research')).toBe(1.0);
+    expect(breaker.getLearnedAccuracy('coding')).toBe(0.3);
+  });
+
+  it('trips breaker for one workflow while keeping another active', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
+    // Research: all successes
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true, 'research');
+    // Coding: mostly failures -> trips
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'coding');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'coding');
+
+    expect(breaker.isTripped('coding')).toBe(true);
+    expect(breaker.isTripped('research')).toBe(false);
+  });
+
+  it('shouldUseLearnedRouting returns false for tripped workflow, true for non-tripped', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60, cooldownMs: 300_000 });
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true, 'research');
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'coding');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'coding');
+
+    expect(breaker.shouldUseLearnedRouting('research')).toBe(true);
+    expect(breaker.shouldUseLearnedRouting('coding')).toBe(false);
+  });
+
+  it('global accuracy (no prefix) still works for backward compatibility', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10 });
+    for (let i = 0; i < 8; i++) breaker.recordDecision(true, true);
+    for (let i = 0; i < 2; i++) breaker.recordDecision(true, false);
+    expect(breaker.getLearnedAccuracy()).toBe(0.8);
+    expect(breaker.tripped).toBe(false);
+  });
+
+  it('recovery per-workflow after accuracy improves', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
+    // Trip coding
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'coding');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'coding');
+    expect(breaker.isTripped('coding')).toBe(true);
+
+    // Recover coding with successes
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true, 'coding');
+    expect(breaker.isTripped('coding')).toBe(false);
+  });
+
+  it('getTrippedWorkflows returns only tripped workflow names', () => {
+    const breaker = new AccuracyGatedBreaker({ warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 });
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true, 'research');
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true, 'coding');
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false, 'coding');
+
+    const tripped = breaker.getTrippedWorkflows();
+    expect(tripped).toContain('coding');
+    expect(tripped).not.toContain('research');
   });
 });

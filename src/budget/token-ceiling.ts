@@ -51,11 +51,19 @@ export class TokenBudget {
    * Assemble slots into sections that fit within the token ceiling.
    * Slots are sorted by priority (ascending = highest priority first).
    * Lowest-priority slots are dropped when ceiling is exceeded.
+   *
+   * @param slots - Budget slots to assemble
+   * @param ceilingOverride - Optional ceiling override (e.g., per-tier budget from ADR-004).
+   *   Effective ceiling is min(ceilingOverride, CEILING) to enforce the hard 1000-token cap.
    */
-  assemble(slots: readonly BudgetSlot[]): AssemblyResult {
+  assemble(slots: readonly BudgetSlot[], ceilingOverride?: number): AssemblyResult {
     if (slots.length === 0) {
       return { sections: [], totalTokens: 0, droppedPriorities: [] };
     }
+
+    const effectiveCeiling = ceilingOverride !== undefined
+      ? Math.min(ceilingOverride, this.ceiling)
+      : this.ceiling;
 
     // Sort by priority ascending (1 = highest priority, added first)
     const sorted = [...slots].sort((a, b) => a.priority - b.priority);
@@ -69,7 +77,7 @@ export class TokenBudget {
       const truncated = truncateToTokens(slot.content, slot.maxTokens);
       const tokens = estimateTokens(truncated);
 
-      if (totalTokens + tokens <= this.ceiling) {
+      if (totalTokens + tokens <= effectiveCeiling) {
         sections.push({
           tag: slot.tag,
           content: truncated,

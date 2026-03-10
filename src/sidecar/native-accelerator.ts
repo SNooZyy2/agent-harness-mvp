@@ -40,9 +40,11 @@ export class NativeAccelerator {
   };
   private _level: DegradationLevel = DegradationLevel.Minimal;
   private _initialized = false;
+  private _released = false;
 
   get level(): DegradationLevel { return this._level; }
   get initialized(): boolean { return this._initialized; }
+  get released(): boolean { return this._released; }
 
   async initialize(): Promise<void> {
     const loaders = PACKAGE_NAMES.map(async (name) => {
@@ -94,5 +96,18 @@ export class NativeAccelerator {
 
   getNativeModule<T = unknown>(name: keyof NativeModules): T | null {
     return (this.modules[name] as T) ?? null;
+  }
+
+  /**
+   * Release all native module references for sleep/memory reduction (ADR-001 Sleep, ADR-005 Auto-Sleep).
+   * Modules will be lazy-reloaded on next initialize() call.
+   */
+  releaseMemory(): void {
+    for (const key of PACKAGE_NAMES) {
+      (this.modules as unknown as Record<string, unknown>)[key] = null;
+    }
+    this._level = DegradationLevel.Minimal;
+    this._initialized = false;
+    this._released = true;
   }
 }

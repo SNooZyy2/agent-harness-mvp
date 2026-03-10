@@ -19,10 +19,14 @@ import { PatternRegistrar } from '../learning/pattern-registration.js';
 import { DriftDetector } from '../routing/drift-detection.js';
 import { EventDedup } from '../routing/event-dedup.js';
 import { DbWriteDedup } from '../routing/db-write-dedup.js';
-import { addWorkflowPrefix } from '../resilience/workflow-prefix.js';
+import { addWorkflowPrefix, extractWorkflowPrefix } from '../resilience/workflow-prefix.js';
 import { extractTrajectories } from '../etl/extract.js';
 import { transformTrajectories } from '../etl/transform.js';
 import { EtlLoader } from '../etl/load.js';
+import { MetricsCollector } from '../budget/metrics-collector.js';
+import { filterSlotsForAgent } from '../budget/slot-filter.js';
+import { getTierBudget } from '../budget/tier-budget.js';
+import { MemoryCeiling } from '../budget/memory-ceiling.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
@@ -48,6 +52,8 @@ export class SidecarServer {
   private priorUpdater: RoutingPriorUpdater | null = null;
   private patternRegistrar: PatternRegistrar | null = null;
   private readonly tokenBudget = new TokenBudget();
+  private metricsCollector: MetricsCollector | null = null;
+  private memoryCeiling: MemoryCeiling | null = null;
   private divergenceCount = 0;
   private perCategoryDivergences = new Map<string, number>();
 
@@ -119,6 +125,15 @@ export class SidecarServer {
     // ETL bootstrap: seed SONA from research.db on startup (ADR-008 Part 7)
     this.bootstrapEtl();
 
+    // Initialize metrics collector (ADR-005 B1)
+    this.metricsCollector = new MetricsCollector(this.harnessDb);
+
+    // Initialize memory ceiling enforcement (ADR-005 B3)
+    this.memoryCeiling = new MemoryCeiling(this.harnessDb, this.metricsCollector, {
+      maxRssMb: this.config.maxMemoryMb,
+    });
+    this.memoryCeiling.startPeriodicCheck();
+
     // Start HTTP server
     this.server = http.createServer((req, res) => this.handleRequest(req, res));
     await new Promise<void>((resolve, reject) => {
@@ -146,6 +161,11 @@ export class SidecarServer {
       this.server = null;
     }
 
+    if (this.memoryCeiling) {
+      this.memoryCeiling.stopPeriodicCheck();
+      this.memoryCeiling = null;
+    }
+
     if (this.recorder) {
       this.recorder.dispose();
       this.recorder = null;
@@ -165,9 +185,10 @@ export class SidecarServer {
     this.idleTimer = setTimeout(() => this.sleep(), this.config.idleTimeoutMs);
   }
 
-  private sleep(): void {
+  private async sleep(): Promise<void> {
     this._state = 'sleeping';
-    // Flush HNSW snapshot if available (ADR-001 lifecycle)
+
+    // 1. Flush HNSW snapshot (ADR-001 Sleep step 1)
     if (this.harnessDb && this.router) {
       try {
         const vectorCount = this.router.getVectorCount();
@@ -178,10 +199,72 @@ export class SidecarServer {
         }
       } catch { /* non-fatal */ }
     }
-    // Flush pending trajectories (ADR-001 lifecycle)
+
+    // 2. Flush pending trajectories (ADR-001 Sleep step 2)
     if (this.recorder) {
       try { this.recorder.forceLearn(); } catch { /* non-fatal */ }
     }
+
+    // 3. Serialize SONA state to metadata table (ADR-005 Auto-Sleep)
+    if (this.harnessDb && this.recorder) {
+      try {
+        const sonaStats = this.recorder.getSonaStats();
+        if (sonaStats) {
+          this.harnessDb.db.prepare(
+            'INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)'
+          ).run('sona_state', JSON.stringify(sonaStats));
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    // 4. Stop memory ceiling checks
+    if (this.memoryCeiling) {
+      this.memoryCeiling.stopPeriodicCheck();
+    }
+
+    // 5. Release native module memory (ADR-001 Sleep step 3, ADR-005 Auto-Sleep)
+    this.accelerator.releaseMemory();
+
+    // 6. Close HTTP server (ADR-001 Sleep step 4)
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+
+    process.stderr.write(JSON.stringify({
+      event: 'sidecar_sleep',
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+    // Process stays alive at minimal footprint (ADR-001 Sleep step 5)
+  }
+
+  /** Wake from sleep: re-bind HTTP server and resume (ADR-001 Wake). */
+  async wake(): Promise<void> {
+    if (this._state !== 'sleeping') return;
+    this._state = 'starting';
+
+    // 1. Re-bind HTTP server (ADR-001 Wake step 1)
+    this.server = http.createServer((req, res) => this.handleRequest(req, res));
+    await new Promise<void>((resolve, reject) => {
+      this.server!.listen(this.config.port, this.config.host, () => resolve());
+      this.server!.on('error', reject);
+    });
+
+    // 2. NativeAccelerator lazy reload on next use (ADR-001 Wake step 3)
+    // accelerator.initialize() will be called on first route request if needed
+
+    // 3. Resume memory ceiling checks
+    if (this.memoryCeiling) {
+      this.memoryCeiling.startPeriodicCheck();
+    }
+
+    this._state = 'running';
+    this.resetIdleTimer();
+
+    process.stderr.write(JSON.stringify({
+      event: 'sidecar_wake',
+      timestamp: new Date().toISOString(),
+    }) + '\n');
   }
 
   /**
@@ -273,15 +356,23 @@ export class SidecarServer {
       res.end(JSON.stringify({ error: 'db_not_ready' }));
       return;
     }
+    // Compute core metrics (ADR-005 B1)
+    const coreMetrics = this.metricsCollector?.computeAll() ?? null;
+
     const stats = {
       trajectoryCount: this.harnessDb.getTrajectoryCount(),
       patternCount: this.harnessDb.getPatternCount(),
       routerStats: this.router?.getStats() ?? null,
       patternRegistrarAvailable: this.patternRegistrar !== null,
-      accuracyBreaker: { tripped: this.accuracyBreaker.tripped, accuracy: this.accuracyBreaker.getLearnedAccuracy() },
+      accuracyBreaker: {
+        tripped: this.accuracyBreaker.tripped,
+        accuracy: this.accuracyBreaker.getLearnedAccuracy(),
+        trippedWorkflows: this.accuracyBreaker.getTrippedWorkflows(),
+      },
       driftStats: this.driftDetector.getStats(),
       eventDedupStats: this.eventDedup.getStats(),
       dbWriteDedupStats: this.dbWriteDedup.getStats(),
+      metrics: coreMetrics,
     };
     res.writeHead(200);
     res.end(JSON.stringify(stats));
@@ -320,8 +411,9 @@ export class SidecarServer {
 
     let routeResult;
     try {
-      // Check accuracy-gated breaker (ADR-007 K34) — fall back to defaults if tripped
-      if (!this.accuracyBreaker.shouldUseLearnedRouting()) {
+      // Check accuracy-gated breaker per workflow (ADR-007 K34, B7)
+      const routeWorkflow = extractWorkflowPrefix(request.taskDescription).prefix;
+      if (!this.accuracyBreaker.shouldUseLearnedRouting(routeWorkflow)) {
         routeResult = this.router.route(request); // unprefixed, keyword fallback
       } else {
         routeResult = this.router.route(prefixedRequest);
@@ -339,27 +431,30 @@ export class SidecarServer {
     const canary = this.driftDetector.createCanary(request.taskDescription);
 
     // Assemble enrichment via TokenBudget (ADR-004 §004.3)
-    const slots: BudgetSlot[] = [
+    const allSlots: BudgetSlot[] = [
       { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
       { priority: 6, tag: 'META', content: `canary=${canary.nonce}`, maxTokens: this.tokenBudget.slotBudgets.learning },
     ];
     // Add enrichment data as lower-priority slots with appropriate budgets
     if (routeResult.enrichment) {
       for (const [key, value] of Object.entries(routeResult.enrichment)) {
-        // Use symbols budget for symbol-related enrichment, session for others
         const isSymbolData = key.toLowerCase().includes('symbol') || key.toLowerCase().includes('dep');
         const maxTokens = isSymbolData ? this.tokenBudget.slotBudgets.symbols : this.tokenBudget.slotBudgets.session;
-        slots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens });
+        allSlots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens });
       }
     }
-    const assembled = this.tokenBudget.assemble(slots);
 
-    // Record overhead.tokens metric (ADR-005)
-    if (this.harnessDb) {
+    // B4: Filter slots by agent type (ADR-005 progressive disclosure)
+    const slots = filterSlotsForAgent(allSlots, request.agentType);
+
+    // B6: Apply per-tier enrichment budget (ADR-004 D12)
+    const tierCeiling = getTierBudget(routeResult.tier);
+    const assembled = this.tokenBudget.assemble(slots, tierCeiling);
+
+    // B1: Record overhead.tokens metric via MetricsCollector (ADR-005)
+    if (this.metricsCollector) {
       try {
-        this.harnessDb.db.prepare(
-          'INSERT INTO harness_metrics (session_id, metric_name, metric_value) VALUES (?, ?, ?)'
-        ).run(request.sessionId ?? null, 'overhead.tokens', assembled.totalTokens);
+        this.metricsCollector.recordMetric(request.sessionId ?? null, 'overhead.tokens', assembled.totalTokens);
       } catch { /* non-fatal */ }
     }
 
@@ -433,10 +528,11 @@ export class SidecarServer {
       return;
     }
 
-    // Record outcome for accuracy-gated breaker (ADR-007 K34)
+    // Record outcome for accuracy-gated breaker (ADR-007 K34, workflow-aware)
     const isLearned = response.divergence === false;
     const isSuccess = request.outcome === 'success';
-    this.accuracyBreaker.recordDecision(isLearned, isSuccess);
+    const workflowPrefix = extractWorkflowPrefix(request.taskDescription).prefix;
+    this.accuracyBreaker.recordDecision(isLearned, isSuccess, workflowPrefix);
     const accuracy = this.accuracyBreaker.getLearnedAccuracy();
     if (accuracy !== null) {
       this.healthManager.updateRoutingAccuracy(accuracy);
