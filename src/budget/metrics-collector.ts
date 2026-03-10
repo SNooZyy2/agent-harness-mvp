@@ -249,12 +249,17 @@ export class MetricsCollector {
    * Compute trend (simple linear slope) of findings_per_1k_tokens over the last 5 sessions.
    * Returns negative slope if declining, null if insufficient data.
    */
-  private computeEfficiencyTrend(_sessionId?: number): number | null {
-    const rows = this.db.db.prepare(
-      `SELECT metric_value FROM harness_metrics
-       WHERE metric_name = 'efficiency.findings_per_1k_tokens' AND metric_value IS NOT NULL
-       ORDER BY id DESC LIMIT 5`
-    ).all() as Array<{ metric_value: number }>;
+  private computeEfficiencyTrend(sessionId?: number): number | null {
+    const sql = sessionId !== undefined
+      ? `SELECT metric_value FROM harness_metrics
+         WHERE metric_name = 'efficiency.findings_per_1k_tokens' AND metric_value IS NOT NULL AND session_id = ?
+         ORDER BY id DESC LIMIT 5`
+      : `SELECT metric_value FROM harness_metrics
+         WHERE metric_name = 'efficiency.findings_per_1k_tokens' AND metric_value IS NOT NULL
+         ORDER BY id DESC LIMIT 5`;
+    const rows = sessionId !== undefined
+      ? this.db.db.prepare(sql).all(sessionId) as Array<{ metric_value: number }>
+      : this.db.db.prepare(sql).all() as Array<{ metric_value: number }>;
     if (rows.length < 5) return null;
     // Rows are newest-first; reverse for chronological order
     const values = rows.map(r => r.metric_value).reverse();

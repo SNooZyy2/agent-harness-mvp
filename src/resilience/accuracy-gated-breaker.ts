@@ -133,8 +133,8 @@ export class AccuracyGatedBreaker {
       this.trippedAtMap.set(key, Date.now());
       this.logger.log({
         event: 'routing_circuit_open',
-        from: 0,
-        to: 0,
+        from: 4,
+        to: 2,
         reason: `accuracy=${accuracy.toFixed(2)} workflow=${key === GLOBAL_KEY ? 'global' : key}`,
       });
     } else if (accuracy >= this.config.accuracyThreshold && this.trippedWorkflows.has(key)) {
@@ -142,8 +142,8 @@ export class AccuracyGatedBreaker {
       this.trippedAtMap.delete(key);
       this.logger.log({
         event: 'routing_circuit_closed',
-        from: 0,
-        to: 0,
+        from: 2,
+        to: 4,
         reason: `accuracy=${accuracy.toFixed(2)} workflow=${key === GLOBAL_KEY ? 'global' : key}`,
       });
     }

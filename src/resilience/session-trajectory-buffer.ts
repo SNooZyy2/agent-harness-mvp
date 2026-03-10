@@ -97,7 +97,12 @@ export class SessionTrajectoryBuffer {
            VALUES (?, 'session_quarantined', 1, ?)`
         );
 
+        const updateSessionStatus = this.harnessDb.db.prepare(
+          "UPDATE sessions SET status = 'QUARANTINED' WHERE session_id = ?"
+        );
+
         this.harnessDb.db.transaction(() => {
+          updateSessionStatus.run(sessionId);
           deleteTrajectories.run(sessionId);
           deleteDecisions.run(sessionId);
           deleteDivergences.run(sessionId);

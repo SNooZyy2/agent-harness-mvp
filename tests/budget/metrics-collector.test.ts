@@ -23,8 +23,8 @@ describe('MetricsCollector (ADR-005 B1)', () => {
   });
 
   it('routing.accuracy computes correctly: successful / total', () => {
-    for (let i = 0; i < 8; i++) insertDecision(db, { diverged: 0 });
-    for (let i = 0; i < 2; i++) insertDecision(db, { diverged: 1 });
+    for (let i = 0; i < 8; i++) insertDecision(db, { diverged: 0, outcome: 'success' });
+    for (let i = 0; i < 2; i++) insertDecision(db, { diverged: 0, outcome: 'failure' });
     const metrics = collector.computeLearningMetrics();
     expect(metrics.accuracy).toBe(0.8);
   });
@@ -129,10 +129,89 @@ describe('MetricsCollector (ADR-005 B1)', () => {
   });
 });
 
-function insertDecision(db: HarnessDb, opts: { diverged: number; actual_model?: string; session_id?: number; basis?: string }) {
-  // Map diverged to trajectory outcome: diverged=0 → success, diverged=1 → failure
-  // This aligns with the M5 fix: accuracy uses trajectory outcome, not diverged flag.
-  const outcome = opts.diverged === 0 ? 'success' : 'failure';
+describe('MetricsCollector.checkAlerts (ADR-005 thresholds)', () => {
+  let db: HarnessDb;
+  let collector: MetricsCollector;
+
+  beforeEach(() => {
+    db = openHarnessDb(':memory:');
+    collector = new MetricsCollector(db);
+  });
+
+  it('returns no alerts when there is insufficient data', () => {
+    const alerts = collector.checkAlerts();
+    expect(alerts).toHaveLength(0);
+  });
+
+  it('alerts when routing.accuracy < 0.5 after 20 dispatches', () => {
+    // 8 success, 12 failure = 0.4 accuracy after 20 dispatches
+    for (let i = 0; i < 8; i++) insertDecision(db, { diverged: 0, outcome: 'success' });
+    for (let i = 0; i < 12; i++) insertDecision(db, { diverged: 0, outcome: 'failure' });
+    const alerts = collector.checkAlerts();
+    const accuracyAlert = alerts.find(a => a.metric === 'routing.accuracy');
+    expect(accuracyAlert).toBeDefined();
+    expect(accuracyAlert!.value).toBe(0.4);
+  });
+
+  it('does not alert routing.accuracy when >= 0.5 after 20 dispatches', () => {
+    for (let i = 0; i < 15; i++) insertDecision(db, { diverged: 0, outcome: 'success' });
+    for (let i = 0; i < 5; i++) insertDecision(db, { diverged: 0, outcome: 'failure' });
+    const alerts = collector.checkAlerts();
+    expect(alerts.find(a => a.metric === 'routing.accuracy')).toBeUndefined();
+  });
+
+  it('alerts when overhead.tokens > 1000', () => {
+    collector.recordMetric(1, 'overhead.tokens', 600);
+    collector.recordMetric(1, 'overhead.tokens', 500);
+    const alerts = collector.checkAlerts(1);
+    const tokenAlert = alerts.find(a => a.metric === 'overhead.tokens');
+    expect(tokenAlert).toBeDefined();
+    expect(tokenAlert!.value).toBe(1100);
+  });
+
+  it('does not alert overhead.tokens when <= 1000', () => {
+    collector.recordMetric(1, 'overhead.tokens', 500);
+    collector.recordMetric(1, 'overhead.tokens', 400);
+    const alerts = collector.checkAlerts(1);
+    expect(alerts.find(a => a.metric === 'overhead.tokens')).toBeUndefined();
+  });
+
+  it('alerts when waste.misroutes > 20%', () => {
+    // 3 misroutes out of 4 total = 75%
+    for (let i = 0; i < 3; i++) {
+      db.db.prepare('INSERT INTO routing_divergences (session_id, recommended_model, actual_model, outcome) VALUES (?, ?, ?, ?)').run(1, 'opus', 'sonnet', 'success');
+    }
+    db.db.prepare('INSERT INTO routing_divergences (session_id, recommended_model, actual_model, outcome) VALUES (?, ?, ?, ?)').run(1, 'sonnet', 'sonnet', 'success');
+    const alerts = collector.checkAlerts(1);
+    const misrouteAlert = alerts.find(a => a.metric === 'waste.misroutes');
+    expect(misrouteAlert).toBeDefined();
+    expect(misrouteAlert!.value).toBe(0.75);
+  });
+
+  it('alerts when patterns.learned is 0 after 20 dispatches', () => {
+    for (let i = 0; i < 20; i++) insertDecision(db, { diverged: 0, outcome: 'success' });
+    const alerts = collector.checkAlerts();
+    const patternAlert = alerts.find(a => a.metric === 'patterns.learned');
+    expect(patternAlert).toBeDefined();
+    expect(patternAlert!.value).toBe(0);
+  });
+
+  it('alerts when agent performance < 0.3 after 10 runs', () => {
+    // 2 success out of 10 = 0.2 for basis 'heuristic'
+    for (let i = 0; i < 2; i++) insertDecision(db, { diverged: 0, outcome: 'success', basis: 'heuristic' });
+    for (let i = 0; i < 8; i++) insertDecision(db, { diverged: 0, outcome: 'failure', basis: 'heuristic' });
+    const alerts = collector.checkAlerts();
+    const agentAlert = alerts.find(a => a.metric === 'agents.performance.heuristic');
+    expect(agentAlert).toBeDefined();
+    expect(agentAlert!.value).toBe(0.2);
+  });
+});
+
+function insertDecision(db: HarnessDb, opts: { diverged: number; outcome?: string; actual_model?: string; session_id?: number; basis?: string }) {
+  // outcome is independent of diverged — the two are separate signals.
+  // diverged tracks whether the user overrode the routing recommendation;
+  // outcome tracks whether the task actually succeeded.
+  const outcome = opts.outcome ?? (opts.diverged === 0 ? 'success' : 'failure');
   const trajResult = db.db.prepare(
     'INSERT INTO sona_trajectories (session_id, task_description, model, quality, outcome) VALUES (?, ?, ?, ?, ?)'
   ).run(opts.session_id ?? 1, 'test task', opts.actual_model ?? 'sonnet', 0.8, outcome);
