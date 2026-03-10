@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS symbols (
 CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
 CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_symbols_kind ON symbols(kind);
+CREATE INDEX IF NOT EXISTS idx_symbols_qualified_name ON symbols(qualified_name);
 
 -- ADR-006 Part 4: Import extraction for cross-boundary tracking
 CREATE TABLE IF NOT EXISTS symbol_imports (
@@ -133,7 +134,8 @@ CREATE TABLE IF NOT EXISTS symbol_imports (
   is_external INTEGER NOT NULL DEFAULT 0,
   line_number INTEGER,
   is_default INTEGER NOT NULL DEFAULT 0,
-  is_namespace INTEGER NOT NULL DEFAULT 0
+  is_namespace INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(file_path, imported_name, source_module)
 );
 CREATE INDEX IF NOT EXISTS idx_symbol_imports_file ON symbol_imports(file_path);
 CREATE INDEX IF NOT EXISTS idx_symbol_imports_source ON symbol_imports(source_module);

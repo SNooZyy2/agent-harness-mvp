@@ -7,7 +7,7 @@
  * commit is missing or the diff command fails.
  */
 
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { getMetadata, setMetadata } from '../shared/metadata.js';
@@ -255,7 +255,7 @@ export class IncrementalRebuilder {
     if (this.importExtractor) {
       const imports = this.importExtractor.extractImports(relativePath, content);
       const impStmt = harness.db.prepare(
-        `INSERT INTO symbol_imports (file_path, imported_name, source_module, is_external, line_number, is_default, is_namespace)
+        `INSERT OR IGNORE INTO symbol_imports (file_path, imported_name, source_module, is_external, line_number, is_default, is_namespace)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
 
@@ -288,13 +288,31 @@ export class IncrementalRebuilder {
     }
   }
 
+  /**
+   * Validate that a string looks like a hex commit SHA (short or full).
+   * Prevents command injection via malicious commit references.
+   */
+  private static isValidCommitSha(value: string): boolean {
+    return /^[0-9a-fA-F]{4,40}$/.test(value);
+  }
+
   private getChangedFiles(fromCommit: string, toCommit: string): string[] | null {
+    // Sanitize commit SHAs to prevent command injection
+    if (!IncrementalRebuilder.isValidCommitSha(fromCommit) ||
+        !IncrementalRebuilder.isValidCommitSha(toCommit)) {
+      return null;
+    }
+
     try {
-      const output = execSync(`git diff --name-only ${fromCommit}..${toCommit}`, {
-        cwd: this.config.repoPath,
-        encoding: 'utf-8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-      }).trim();
+      const output = execFileSync(
+        'git',
+        ['diff', '--name-only', `${fromCommit}..${toCommit}`],
+        {
+          cwd: this.config.repoPath,
+          encoding: 'utf-8',
+          stdio: ['pipe', 'pipe', 'pipe'],
+        },
+      ).trim();
 
       if (!output) return [];
       return output.split('\n').filter(line => line.length > 0);

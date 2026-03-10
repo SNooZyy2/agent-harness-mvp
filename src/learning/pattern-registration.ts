@@ -1,5 +1,7 @@
-import type { HarnessDb } from '../shared/types.js';
+import type { HarnessDb, LearnedPattern } from '../shared/types.js';
 import type { HarnessRouter } from '../routing/router.js';
+
+export type { LearnedPattern };
 
 /**
  * PatternRegistrar (ADR-003 Part 7).
@@ -13,14 +15,6 @@ import type { HarnessRouter } from '../routing/router.js';
  */
 
 const MIN_CONFIDENCE = 0.6;
-
-export interface LearnedPattern {
-  readonly patternId: number;
-  readonly centroid: Float32Array;
-  readonly confidence: number;
-  readonly label: string;
-  readonly successCount: number;
-}
 
 export interface RegistrationResult {
   readonly registered: number;

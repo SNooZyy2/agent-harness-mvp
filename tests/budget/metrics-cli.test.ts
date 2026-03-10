@@ -24,15 +24,15 @@ describe('MetricsCli', () => {
 
   it('formats metrics with real data', () => {
     for (let i = 0; i < 10; i++) {
-      harnessDb.db.prepare(
+      const trajResult = harnessDb.db.prepare(
         `INSERT INTO sona_trajectories (session_id, task_description, model, quality, outcome)
          VALUES (?, ?, ?, ?, ?)`
       ).run(1, `task-${i}`, 'claude-sonnet-4-6', 0.8, 'success');
 
       harnessDb.db.prepare(
-        `INSERT INTO routing_decisions (session_id, recommended_model, actual_model, confidence, diverged, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(1, 'claude-sonnet-4-6', 'claude-sonnet-4-6', 0.9, 0, Date.now());
+        `INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, diverged, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(trajResult.lastInsertRowid, 1, 'claude-sonnet-4-6', 'claude-sonnet-4-6', 0.9, 0, Date.now());
     }
     harnessDb.db.prepare(
       'INSERT INTO harness_metrics (session_id, metric_name, metric_value) VALUES (?, ?, ?)'

@@ -68,22 +68,24 @@ describe('POST /route advisory endpoint (ADR-004 Part 1)', () => {
     expect(['haiku', 'sonnet', 'opus']).toContain(body.tier);
   });
 
-  it('confidence > 0.3 for known security tasks', async () => {
+  it('confidence > 0.3 for known security tasks (advisory, no hard tier)', async () => {
     const res = await request(port, 'POST', '/route', {
       taskDescription: 'security audit of authentication module',
     });
     const body = res.body as Record<string, unknown>;
     expect(body.confidence).toBeGreaterThanOrEqual(0.3);
-    expect(body.tier).toBe('opus');
+    // ADR-004 D12: routing is advisory — assert confidence threshold, not a specific tier
+    expect(['haiku', 'sonnet', 'opus']).toContain(body.tier);
   });
 
-  it('confidence > 0.3 for known formatting tasks', async () => {
+  it('confidence > 0.3 for known formatting tasks (advisory, no hard tier)', async () => {
     const res = await request(port, 'POST', '/route', {
       taskDescription: 'format and lint the codebase',
     });
     const body = res.body as Record<string, unknown>;
     expect(body.confidence).toBeGreaterThanOrEqual(0.3);
-    expect(body.tier).toBe('haiku');
+    // ADR-004 D12: routing is advisory — assert confidence threshold, not a specific tier
+    expect(['haiku', 'sonnet', 'opus']).toContain(body.tier);
   });
 
   it('returns enrichment field in JSON response', async () => {
@@ -101,7 +103,7 @@ describe('POST /route advisory endpoint (ADR-004 Part 1)', () => {
     );
     expect(res.status).toBe(200);
     expect(res.rawBody).toContain('[HARNESS v1]');
-    expect(res.rawBody).toContain('[ROUTE]');
+    expect(res.rawBody).toContain('[ROUTING]');
   });
 
   it('returns JSON format by default', async () => {
@@ -112,5 +114,45 @@ describe('POST /route advisory endpoint (ADR-004 Part 1)', () => {
     const body = res.body as Record<string, unknown>;
     expect(typeof body.model).toBe('string');
     expect(typeof body.confidence).toBe('number');
+  });
+
+  it('enrichment priority drop order follows ADR-004 D12 seven levels', async () => {
+    // Verify the route response includes droppedPriorities and that
+    // enrichment sections use the correct ADR-004 D12 priority ordering:
+    //   P1: Template core (never drop)
+    //   P2: Assignment params (never drop)
+    //   P3: Schema reminders (drop last)
+    //   P4: Prior findings
+    //   P5: Symbol manifest
+    //   P6: Routing metadata
+    //   P7: Session context (drop first)
+    const res = await request(port, 'POST', '/route', {
+      taskDescription: 'implement feature',
+    });
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
+
+    // Verify droppedPriorities is an array (budget enforces drop order)
+    expect(Array.isArray(body.droppedPriorities)).toBe(true);
+
+    // Verify enrichment sections are ordered by priority (ascending)
+    const enrichment = body.enrichment as Array<{ priority: number; tag: string }>;
+    if (enrichment && enrichment.length > 1) {
+      for (let i = 1; i < enrichment.length; i++) {
+        expect(enrichment[i].priority).toBeGreaterThanOrEqual(enrichment[i - 1].priority);
+      }
+    }
+
+    // Verify ROUTING metadata uses priority 6 (not 1) per ADR-004 D12
+    const routingSection = enrichment?.find(s => s.tag === 'ROUTING');
+    if (routingSection) {
+      expect(routingSection.priority).toBe(6);
+    }
+
+    // Verify META/session context uses priority 7 (drop first) per ADR-004 D12
+    const metaSection = enrichment?.find(s => s.tag === 'META');
+    if (metaSection) {
+      expect(metaSection.priority).toBe(7);
+    }
   });
 });

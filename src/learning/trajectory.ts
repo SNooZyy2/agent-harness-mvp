@@ -1,5 +1,5 @@
-import type { LearnRequest, LearnResponse, HarnessDb } from '../shared/types.js';
-import type { PatternRegistrar, LearnedPattern } from './pattern-registration.js';
+import type { LearnRequest, LearnResponse, HarnessDb, SonaEngineLike } from '../shared/types.js';
+import type { PatternRegistrar } from './pattern-registration.js';
 import { NativeAccelerator } from '../sidecar/native-accelerator.js';
 import { hashActivations } from '../shared/hash-embed.js';
 
@@ -22,15 +22,6 @@ import { hashActivations } from '../shared/hash-embed.js';
  *     + severity_weight × has_high_severity
  *   )
  */
-
-interface SonaEngineLike {
-  beginTrajectory(activations: number[]): number;
-  endTrajectory(trajId: number, quality: number): void;
-  tick(): void;
-  forceLearn(): void;
-  getStats(): string;
-  isEnabled(): boolean;
-}
 
 const FINDINGS_WEIGHT = 0.5;
 const DEPTH_WEIGHT = 0.3;
@@ -172,15 +163,15 @@ export class TrajectoryRecorder {
 
       // Extract patterns and register them (ADR-003 Part 7)
       if (this.patternRegistrar) {
-        const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
-        const patterns = (stats.patterns as LearnedPattern[] | undefined) ?? [];
+        const patterns = this.sonaEngine.getPatterns();
         if (patterns.length > 0) {
           this.patternRegistrar.registerPatterns(patterns);
         }
       }
 
-      // Persist EWC state (ADR-003 Part 6: periodic persistence)
+      // ADR-003: periodic persistence after every background learning cycle
       this.persistEwcState();
+      this.persistPatterns();
     } catch {
       // Non-fatal: background learning failure doesn't affect request handling
     }
@@ -190,10 +181,9 @@ export class TrajectoryRecorder {
   private persistEwcState(): void {
     if (!this.sonaEngine) return;
     try {
-      const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
       this.harnessDb.db.prepare(`
         UPDATE ewc_state SET task_count = ?, last_consolidated = CAST(strftime('%s', 'now') AS INTEGER) WHERE id = 1
-      `).run(stats.trajectoryCount ?? this.trajectoryCount);
+      `).run(this.trajectoryCount);
     } catch {
       // Non-fatal
     }
@@ -228,7 +218,7 @@ export class TrajectoryRecorder {
     if (this.sonaEngine) {
       // ADR-003 shutdown steps: 1. forceLearn, 2. flush, 3. persist
       try { this.sonaEngine.forceLearn(); } catch { /* best-effort */ }
-      try { (this.sonaEngine as { flush?: () => void }).flush?.(); } catch { /* best-effort */ }
+      try { this.sonaEngine.flush?.(); } catch { /* best-effort */ }
       try { this.persistEwcState(); } catch { /* best-effort */ }
       try { this.persistPatterns(); } catch { /* best-effort */ }
     }
@@ -237,8 +227,7 @@ export class TrajectoryRecorder {
   /** Persist current SONA patterns to sona_patterns table on shutdown. */
   private persistPatterns(): void {
     if (!this.sonaEngine) return;
-    const stats = JSON.parse(this.sonaEngine.getStats()) as Record<string, unknown>;
-    const patterns = (stats.patterns as Array<{ patternId: number; centroid: number[]; confidence: number; successCount?: number; label?: string }> | undefined) ?? [];
+    const patterns = this.sonaEngine.getPatterns();
     if (patterns.length === 0) return;
 
     const upsertStmt = this.harnessDb.db.prepare(`
@@ -253,8 +242,8 @@ export class TrajectoryRecorder {
     `);
     const now = Math.floor(Date.now() / 1000);
     for (const p of patterns) {
-      const centroidBlob = Buffer.from(new Float32Array(p.centroid).buffer);
-      upsertStmt.run(p.patternId, centroidBlob, p.confidence, p.successCount ?? 0, p.label ?? null, now);
+      const centroidBlob = Buffer.from(p.centroid.buffer);
+      upsertStmt.run(p.patternId, centroidBlob, p.confidence, p.successCount, p.label, now);
     }
   }
 }

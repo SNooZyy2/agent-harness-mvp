@@ -33,15 +33,15 @@ describe('formatRouteResponse', () => {
     expect(output.startsWith('[HARNESS v1]\n')).toBe(true);
   });
 
-  it('includes [ROUTE] line with model, confidence, and basis', () => {
+  it('includes [ROUTING] line with model, confidence (2dp), and basis', () => {
     const output = formatRouteResponse(baseResponse);
-    expect(output).toContain('[ROUTE] model=sonnet confidence=0.92 basis=embedding');
+    expect(output).toContain('[ROUTING] model=sonnet confidence=0.92 basis=embedding');
   });
 
-  it('maps tier names correctly in [ROUTE] line', () => {
+  it('maps tier names correctly in [ROUTING] line', () => {
     const opusResponse: RouteResponse = { model: 'claude-opus-4-6', confidence: 0.8, reason: 'keyword:security', tier: 'opus' };
     const output = formatRouteResponse(opusResponse);
-    expect(output).toContain('[ROUTE] model=opus confidence=0.8 basis=keyword:security');
+    expect(output).toContain('[ROUTING] model=opus confidence=0.80 basis=keyword:security');
   });
 
   it('includes enrichment section lines when enrichment provided', () => {
@@ -111,9 +111,21 @@ describe('formatLearnResponse', () => {
     expect(output.startsWith('[HARNESS v1]\n')).toBe(true);
   });
 
-  it('includes [LEARN] line with trajectory ID and quality', () => {
+  it('includes [LEARN] line with trajectory ID, quality (2dp), patterns, and buffer', () => {
+    const output = formatLearnResponse(baseResponse, { patternCount: 5, bufferSize: 12 });
+    expect(output).toContain('[LEARN] trajectory=42 quality=0.85 patterns=5 buffer=12');
+  });
+
+  it('defaults patterns and buffer to 0 when not provided', () => {
     const output = formatLearnResponse(baseResponse);
-    expect(output).toContain('[LEARN] trajectory=42 quality=0.85');
+    expect(output).toContain('patterns=0 buffer=0');
+  });
+
+  it('formats quality to exactly 2 decimal places', () => {
+    const resp: LearnResponse = { trajectoryId: 1, quality: 0.7532, divergence: false };
+    const output = formatLearnResponse(resp);
+    expect(output).toContain('quality=0.75');
+    expect(output).not.toContain('quality=0.7532');
   });
 
   it('includes divergence flag when diverged', () => {

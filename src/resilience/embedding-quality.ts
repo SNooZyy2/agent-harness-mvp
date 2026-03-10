@@ -6,16 +6,17 @@
  * If the check fails, learned routing is blocked — sidecar operates at Level 2 (static).
  */
 
-type Embedder = (text: string) => Float32Array;
+type Embedder = (text: string) => Float32Array | Promise<Float32Array>;
 
 /**
  * Verify embedding quality by comparing cosine similarity of related vs unrelated terms.
  * Returns true if embeddings show semantic awareness (related > 0.3 and related > unrelated + 0.1).
+ * Async per ADR-007 Part 2 spec (embedder may be async in future with ONNX).
  */
-export function verifyEmbeddingQuality(embed: Embedder): boolean {
-  const auth = embed('authentication system');
-  const login = embed('user login flow');
-  const random = embed('quantum flux capacitor');
+export async function verifyEmbeddingQuality(embed: Embedder): Promise<boolean> {
+  const auth = await embed('authentication system');
+  const login = await embed('user login flow');
+  const random = await embed('quantum flux capacitor');
 
   const relatedSim = cosineSimilarity(auth, login);
   const unrelatedSim = cosineSimilarity(auth, random);

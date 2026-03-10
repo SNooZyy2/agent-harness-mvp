@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { AccuracyGatedBreaker } from '../../src/resilience/accuracy-gated-breaker.js';
+import { DegradationLogger } from '../../src/resilience/degradation-logger.js';
 
 describe('AccuracyGatedBreaker (ADR-007 K34)', () => {
   it('returns null accuracy during warmup period (< 20 decisions)', () => {
@@ -133,5 +134,28 @@ describe('AccuracyGatedBreaker (ADR-007 K34)', () => {
     const tripped = breaker.getTrippedWorkflows();
     expect(tripped).toContain('coding');
     expect(tripped).not.toContain('research');
+  });
+
+  it('emits circuit events via DegradationLogger instead of raw stderr (#79)', () => {
+    const captured: string[] = [];
+    const logger = new DegradationLogger((msg) => captured.push(msg));
+    const breaker = new AccuracyGatedBreaker(
+      { warmupPeriod: 5, windowSize: 10, accuracyThreshold: 0.60 },
+      logger,
+    );
+    // Trip it
+    for (let i = 0; i < 3; i++) breaker.recordDecision(true, true);
+    for (let i = 0; i < 7; i++) breaker.recordDecision(true, false);
+    expect(breaker.tripped).toBe(true);
+    expect(captured.length).toBeGreaterThanOrEqual(1);
+    const event = JSON.parse(captured[captured.length - 1]);
+    expect(event.event).toBe('routing_circuit_open');
+    expect(event.ts).toBeGreaterThan(1_000_000_000);
+
+    // Recover it
+    for (let i = 0; i < 10; i++) breaker.recordDecision(true, true);
+    expect(breaker.tripped).toBe(false);
+    const closeEvent = JSON.parse(captured[captured.length - 1]);
+    expect(closeEvent.event).toBe('routing_circuit_closed');
   });
 });

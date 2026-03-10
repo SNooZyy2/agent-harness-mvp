@@ -1,8 +1,10 @@
 export interface DegradationEvent {
   readonly event: string;
-  readonly from: number;
-  readonly to: number;
-  readonly reason: string;
+  readonly from?: number;
+  readonly to?: number;
+  readonly reason?: string;
+  readonly accuracy?: number;
+  readonly window?: number;
 }
 
 interface LoggedEvent extends DegradationEvent {
@@ -16,6 +18,8 @@ type OutputFn = (message: string) => void;
  *
  * Replaces silent continueOnError swallowing with visible degradation events.
  */
+const MAX_HISTORY = 1000;
+
 export class DegradationLogger {
   private readonly output: OutputFn;
   private readonly history: LoggedEvent[] = [];
@@ -31,6 +35,9 @@ export class DegradationLogger {
 
   log(event: DegradationEvent): void {
     const logged = this.toLogged(event);
+    if (this.history.length >= MAX_HISTORY) {
+      this.history.shift();
+    }
     this.history.push(logged);
     this.output(JSON.stringify(logged));
   }
