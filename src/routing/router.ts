@@ -48,7 +48,7 @@ interface RouterStats {
 export class HarnessRouter {
   private vectorDb: VectorDbLike | null = null;
   private readonly accelerator: NativeAccelerator;
-  private readonly harnessDb: HarnessDb;
+  readonly harnessDb: HarnessDb;
   private readonly categoryOverrides = new Map<string, string>();
   private totalRoutes = 0;
   private nativeRoutes = 0;

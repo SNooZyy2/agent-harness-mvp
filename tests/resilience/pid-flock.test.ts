@@ -57,4 +57,40 @@ describe('PID Flock (ADR-007 Part 5, J32)', () => {
     expect(result.acquired).toBe(true);
     expect(fs.existsSync(deepPath)).toBe(true);
   });
+
+  it('writes PID:PORT format when port is provided (M4)', () => {
+    const result = acquirePidLock(pidFile, 7420);
+    expect(result.acquired).toBe(true);
+    const content = fs.readFileSync(pidFile, 'utf-8').trim();
+    expect(content).toBe(`${process.pid}:7420`);
+  });
+
+  it('reads existing PID:PORT and returns port on conflict (M4)', () => {
+    fs.writeFileSync(pidFile, `${process.pid}:8080`);
+    const result = acquirePidLock(pidFile, 7420);
+    expect(result.acquired).toBe(false);
+    expect(result.existingPid).toBe(process.pid);
+    expect(result.existingPort).toBe(8080);
+  });
+
+  it('cleans up stale PID:PORT file and acquires lock (M4)', () => {
+    fs.writeFileSync(pidFile, '999999999:9999');
+    const result = acquirePidLock(pidFile, 7420);
+    expect(result.acquired).toBe(true);
+    const content = fs.readFileSync(pidFile, 'utf-8').trim();
+    expect(content).toBe(`${process.pid}:7420`);
+  });
+
+  it('release works with PID:PORT format (M4)', () => {
+    acquirePidLock(pidFile, 7420);
+    releasePidLock(pidFile);
+    expect(fs.existsSync(pidFile)).toBe(false);
+  });
+
+  it('backwards-compatible with PID-only format (M4)', () => {
+    fs.writeFileSync(pidFile, '999999999');
+    const result = acquirePidLock(pidFile);
+    expect(result.acquired).toBe(true);
+    expect(result.existingPort).toBeUndefined();
+  });
 });

@@ -1,7 +1,7 @@
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import Database from 'better-sqlite3';
-import { type HarnessConfig, type HealthStatus, type RouteRequest, type RouteResponse, type LearnRequest, type SidecarState } from '../shared/types.js';
+import { type HarnessConfig, type HealthStatus, type RouteRequest, type RouteResponse, type LearnRequest, type SidecarState, DegradationLevel } from '../shared/types.js';
 import { loadConfig } from '../shared/config.js';
 import { openHarnessDb } from '../shared/db.js';
 import { NativeAccelerator } from './native-accelerator.js';
@@ -20,6 +20,8 @@ import { DriftDetector } from '../routing/drift-detection.js';
 import { EventDedup } from '../routing/event-dedup.js';
 import { DbWriteDedup } from '../routing/db-write-dedup.js';
 import { addWorkflowPrefix, extractWorkflowPrefix } from '../resilience/workflow-prefix.js';
+import { verifyEmbeddingQuality } from '../resilience/embedding-quality.js';
+import { hashEmbed } from '../shared/hash-embed.js';
 import { extractTrajectories } from '../etl/extract.js';
 import { transformTrajectories } from '../etl/transform.js';
 import { EtlLoader } from '../etl/load.js';
@@ -66,11 +68,15 @@ export class SidecarServer {
   get db(): ReturnType<typeof openHarnessDb> | null { return this.harnessDb; }
 
   async start(): Promise<void> {
-    // Check PID file — fail if another instance is running
+    // Check PID file — fail if another instance is running (ADR-007 Part 5: PID:PORT format)
     if (fs.existsSync(this.config.pidFilePath)) {
-      const existingPid = parseInt(fs.readFileSync(this.config.pidFilePath, 'utf-8').trim(), 10);
-      if (isProcessAlive(existingPid)) {
-        throw new Error(`Sidecar already running at PID ${existingPid}`);
+      const content = fs.readFileSync(this.config.pidFilePath, 'utf-8').trim();
+      const parts = content.split(':');
+      const existingPid = parseInt(parts[0] ?? '', 10);
+      const existingPort = parts[1] !== undefined ? parseInt(parts[1], 10) : undefined;
+      if (!isNaN(existingPid) && isProcessAlive(existingPid)) {
+        const portInfo = existingPort !== undefined ? ` on port ${existingPort}` : '';
+        throw new Error(`Sidecar already running at PID ${existingPid}${portInfo}`);
       }
       // Stale PID file — clean up
       fs.unlinkSync(this.config.pidFilePath);
@@ -90,12 +96,21 @@ export class SidecarServer {
       process.stderr.write(JSON.stringify({ event: 'degradation_change', from, to, reason, timestamp: new Date().toISOString() }) + '\n');
     });
 
-    // Startup capability report (ADR-007 Part 1)
+    // Startup capability report (ADR-007 Part 1, M5)
+    // Probe each component via NativeAccelerator and report achievable degradation level
+    const capabilities = this.accelerator.getCapabilities();
+    const componentProbes: Record<string, boolean> = {};
+    for (const cap of capabilities) {
+      componentProbes[cap.name] = cap.available;
+    }
     process.stderr.write(JSON.stringify({
       event: 'startup_capability',
       nativeModules: this.accelerator.getNativeModules(),
       missingModules: this.accelerator.getMissingModules(),
-      level: this.accelerator.level,
+      componentProbes,
+      achievableLevel: this.accelerator.level,
+      achievableLevelName: DegradationLevel[this.accelerator.level],
+      healthState: this.healthManager.getComponentHealth(),
       timestamp: new Date().toISOString(),
     }) + '\n');
 
@@ -103,6 +118,18 @@ export class SidecarServer {
     this.router = new HarnessRouter(this.accelerator, this.harnessDb);
     await this.router.initialize();
     this.healthManager.reportHealthy('router');
+
+    // Mock embedding detection (ADR-007 Part 2, M6)
+    // Hash-based embeddings are non-semantic; if detected, block learned routing
+    const embeddingsValid = verifyEmbeddingQuality(hashEmbed);
+    this.healthManager.updateEmbeddingsValid(embeddingsValid);
+    if (!embeddingsValid) {
+      process.stderr.write(JSON.stringify({
+        event: 'mock_embeddings_detected',
+        detail: 'Hash-based embeddings failed semantic sanity check — learned routing blocked',
+        timestamp: new Date().toISOString(),
+      }) + '\n');
+    }
 
     // Initialize trajectory recorder
     this.recorder = new TrajectoryRecorder(this.accelerator, this.harnessDb, {
@@ -141,8 +168,8 @@ export class SidecarServer {
       this.server!.on('error', reject);
     });
 
-    // Write PID file
-    fs.writeFileSync(this.config.pidFilePath, String(process.pid));
+    // Write PID file with port (ADR-007 Part 5: PID:PORT format for stale recovery)
+    fs.writeFileSync(this.config.pidFilePath, `${process.pid}:${this.config.port}`);
 
     this._state = 'running';
     this.resetIdleTimer();
