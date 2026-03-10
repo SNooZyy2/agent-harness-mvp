@@ -102,6 +102,23 @@ CREATE TABLE IF NOT EXISTS file_access_log (
   timestamp TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ADR-006 Part 3: Symbol index for code intelligence
+CREATE TABLE IF NOT EXISTS symbols (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  qualified_name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  line_start INTEGER NOT NULL,
+  line_end INTEGER NOT NULL,
+  signature TEXT,
+  parent_name TEXT,
+  UNIQUE(file_path, qualified_name, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_symbols_file_path ON symbols(file_path);
+CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+CREATE INDEX IF NOT EXISTS idx_symbols_kind ON symbols(kind);
+
 -- ADR-005: Indexes on harness_metrics for efficient querying
 CREATE INDEX IF NOT EXISTS idx_metrics_session ON harness_metrics(session_id);
 CREATE INDEX IF NOT EXISTS idx_metrics_name ON harness_metrics(metric_name);
