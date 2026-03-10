@@ -38,9 +38,8 @@ describe('DriftDetector (ADR-004 Part 5)', () => {
   it('tracks stats: confirmed and drifted counts', () => {
     const detector = new DriftDetector();
     const c1 = detector.createCanary('task 1');
-    const c2 = detector.createCanary('task 2');
+    detector.createCanary('task 2'); // left unverified — counted when evicted
     detector.verifyCanary(c1.nonce);
-    // c2 left unverified — will be counted when evicted
 
     const stats = detector.getStats();
     expect(stats.confirmed).toBe(1);
