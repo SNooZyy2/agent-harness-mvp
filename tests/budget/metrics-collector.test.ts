@@ -88,8 +88,8 @@ describe('MetricsCollector (ADR-005 B1)', () => {
   });
 
   it('waste.misroutes returns diverged/total from routing_divergences', () => {
-    db.db.prepare('INSERT INTO routing_divergences (session_id, recommended_model, actual_model) VALUES (?, ?, ?)').run(1, 'opus', 'sonnet');
-    db.db.prepare('INSERT INTO routing_divergences (session_id, recommended_model, actual_model) VALUES (?, ?, ?)').run(1, 'sonnet', 'sonnet');
+    db.db.prepare('INSERT INTO routing_divergences (session_id, recommended_model, actual_model, outcome) VALUES (?, ?, ?, ?)').run(1, 'opus', 'sonnet', 'success');
+    db.db.prepare('INSERT INTO routing_divergences (session_id, recommended_model, actual_model, outcome) VALUES (?, ?, ?, ?)').run(1, 'sonnet', 'sonnet', 'success');
     const metrics = collector.computeHarnessMetrics(1);
     expect(metrics.wasteMisroutes).toBe(0.5);
   });

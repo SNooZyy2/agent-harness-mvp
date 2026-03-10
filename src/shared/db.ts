@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS routing_divergences (
   task_category TEXT NOT NULL DEFAULT '',
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,
-  outcome TEXT,
+  outcome TEXT NOT NULL,
   quality REAL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
