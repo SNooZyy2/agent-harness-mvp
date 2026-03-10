@@ -11,6 +11,7 @@ interface HooksConfig {
   readonly hooks: {
     readonly PreToolUse: readonly HookEntry[];
     readonly PostToolUse: readonly HookEntry[];
+    readonly UserPromptSubmit: readonly HookEntry[];
     readonly SessionStart: readonly HookEntry[];
     readonly Stop: readonly HookEntry[];
   };
@@ -53,6 +54,14 @@ export function generateHooksConfig(harnessDir?: string): HooksConfig {
           type: 'command',
           command: `${dirRef}/record.sh`,
           timeout: 1000,
+        },
+      ],
+      UserPromptSubmit: [
+        {
+          matcher: '',
+          type: 'command',
+          command: `${dirRef}/route.sh`,
+          timeout: 2000,
         },
       ],
       SessionStart: [
