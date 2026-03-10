@@ -47,12 +47,12 @@ export class EtlLoader {
 
     const seedEntries: SeedEntry[] = trajectories.map(traj => ({
       taskDescription: traj.taskDescription,
-      quality: traj.quality,
+      quality: Math.min(1, Math.max(0, traj.quality)),
       sessionId: traj.sessionId,
       steps: traj.steps.map((step): SeedStep => ({
         context: step.filePath,
         action: step.retroactiveAgentType,
-        quality: step.weightedSeverity / 4.0,
+        quality: Math.min(1, Math.max(0, step.weightedSeverity / 4.0)),
       })),
     }));
 

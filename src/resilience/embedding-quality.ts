@@ -11,8 +11,9 @@ type Embedder = (text: string) => Float32Array;
 /**
  * Verify embedding quality by comparing cosine similarity of related vs unrelated terms.
  * Returns true if embeddings show semantic awareness (related > 0.3 and related > unrelated + 0.1).
+ * Async per ADR-007 Part 2 spec (embedder may be async in future with ONNX).
  */
-export function verifyEmbeddingQuality(embed: Embedder): boolean {
+export async function verifyEmbeddingQuality(embed: Embedder): Promise<boolean> {
   const auth = embed('authentication system');
   const login = embed('user login flow');
   const random = embed('quantum flux capacitor');

@@ -35,6 +35,14 @@ export interface CoreMetrics {
   readonly harness: HarnessMetrics;
 }
 
+/** Alert triggered when a metric exceeds its ADR-005 threshold. */
+export interface MetricAlert {
+  readonly metric: string;
+  readonly value: number | null;
+  readonly threshold: string;
+  readonly message: string;
+}
+
 export class MetricsCollector {
   private readonly db: HarnessDb;
 
@@ -85,6 +93,122 @@ export class MetricsCollector {
     };
   }
 
+  /**
+   * Check all 10 core metrics against ADR-005 alert thresholds.
+   * Returns alerts for any metric that exceeds its threshold.
+   */
+  checkAlerts(sessionId?: number): readonly MetricAlert[] {
+    const metrics = this.computeAll(sessionId);
+    const totalDecisions = this.getTotalDecisionCount(sessionId);
+    const alerts: MetricAlert[] = [];
+
+    // Tier 1: routing.accuracy — <0.5 after 20 dispatches
+    if (totalDecisions >= 20 && metrics.learning.accuracy !== null && metrics.learning.accuracy < 0.5) {
+      alerts.push({
+        metric: 'routing.accuracy',
+        value: metrics.learning.accuracy,
+        threshold: '<0.5 after 20 dispatches',
+        message: `Routing accuracy ${metrics.learning.accuracy.toFixed(2)} is below 0.5 threshold after ${totalDecisions} dispatches`,
+      });
+    }
+
+    // Tier 1: routing.velocity — <0 after 50 dispatches
+    if (totalDecisions >= 50 && metrics.learning.velocity !== null && metrics.learning.velocity < 0) {
+      alerts.push({
+        metric: 'routing.velocity',
+        value: metrics.learning.velocity,
+        threshold: '<0 after 50 dispatches',
+        message: `Routing velocity ${metrics.learning.velocity.toFixed(3)} is negative after ${totalDecisions} dispatches — learning is regressing`,
+      });
+    }
+
+    // Tier 1: routing.health — needs-data after 50+ dispatches
+    if (totalDecisions >= 50 && metrics.learning.health === 'needs-data') {
+      alerts.push({
+        metric: 'routing.health',
+        value: null,
+        threshold: 'needs-data after 50+ dispatches',
+        message: `Routing health is still 'needs-data' after ${totalDecisions} dispatches`,
+      });
+    }
+
+    // Tier 1: agents.performance — any agent <0.3 after 10 runs
+    for (const [agent, perf] of Object.entries(metrics.learning.agentPerformance)) {
+      if (perf !== null && perf < 0.3) {
+        alerts.push({
+          metric: `agents.performance.${agent}`,
+          value: perf,
+          threshold: '<0.3 after 10 runs',
+          message: `Agent '${agent}' performance ${perf.toFixed(2)} is below 0.3 threshold`,
+        });
+      }
+    }
+
+    // Tier 1: patterns.learned — 0 after 20 dispatches
+    if (totalDecisions >= 20 && metrics.learning.patternsLearned === 0) {
+      alerts.push({
+        metric: 'patterns.learned',
+        value: 0,
+        threshold: '0 after 20 dispatches',
+        message: `No patterns learned after ${totalDecisions} dispatches`,
+      });
+    }
+
+    // Tier 2: overhead.tokens — >1000 (hard ceiling)
+    if (metrics.harness.overheadTokens !== null && metrics.harness.overheadTokens > 1000) {
+      alerts.push({
+        metric: 'overhead.tokens',
+        value: metrics.harness.overheadTokens,
+        threshold: '>1000',
+        message: `Overhead tokens ${metrics.harness.overheadTokens} exceeds 1000-token ceiling`,
+      });
+    }
+
+    // Tier 2: waste.misroutes — >20% of dispatches
+    if (metrics.harness.wasteMisroutes !== null && metrics.harness.wasteMisroutes > 0.2) {
+      alerts.push({
+        metric: 'waste.misroutes',
+        value: metrics.harness.wasteMisroutes,
+        threshold: '>0.2',
+        message: `Misroute rate ${(metrics.harness.wasteMisroutes * 100).toFixed(1)}% exceeds 20% threshold`,
+      });
+    }
+
+    // Tier 2: waste.duplicates — >10% of file reads
+    if (metrics.harness.wasteDuplicates !== null && metrics.harness.wasteDuplicates > 0.1) {
+      alerts.push({
+        metric: 'waste.duplicates',
+        value: metrics.harness.wasteDuplicates,
+        threshold: '>0.1',
+        message: `Duplicate read rate ${(metrics.harness.wasteDuplicates * 100).toFixed(1)}% exceeds 10% threshold`,
+      });
+    }
+
+    // Tier 2: efficiency.findings_per_agent — <1.0
+    if (metrics.harness.findingsPerAgent !== null && metrics.harness.findingsPerAgent < 1.0) {
+      alerts.push({
+        metric: 'efficiency.findings_per_agent',
+        value: metrics.harness.findingsPerAgent,
+        threshold: '<1.0',
+        message: `Findings per agent ${metrics.harness.findingsPerAgent.toFixed(2)} is below 1.0 threshold`,
+      });
+    }
+
+    // Tier 2: efficiency.findings_per_1k_tokens — declining trend over 5 sessions
+    // Check if the metric has declined across the last 5 recorded sessions.
+    const trend = this.computeEfficiencyTrend(sessionId);
+    if (trend !== null && trend < 0) {
+      alerts.push({
+        metric: 'efficiency.findings_per_1k_tokens',
+        value: metrics.harness.findingsPer1kTokens,
+        threshold: 'declining trend over 5 sessions',
+        message: `Findings per 1k tokens has a declining trend (slope=${trend.toFixed(4)}) over recent sessions`,
+      });
+    }
+
+    return alerts;
+  }
+
   /** Compute and persist all metrics for a session summary. */
   recordSessionSummary(sessionId: number): void {
     const metrics = this.computeAll(sessionId);
@@ -111,28 +235,75 @@ export class MetricsCollector {
 
   // --- Private computation methods ---
 
-  private getDecisions(sessionId?: number): Array<{ diverged: number; actual_model: string }> {
+  private getTotalDecisionCount(sessionId?: number): number {
     const sql = sessionId !== undefined
-      ? 'SELECT diverged, actual_model FROM routing_decisions WHERE session_id = ? ORDER BY timestamp'
-      : 'SELECT diverged, actual_model FROM routing_decisions ORDER BY timestamp';
-    return sessionId !== undefined
-      ? this.db.db.prepare(sql).all(sessionId) as Array<{ diverged: number; actual_model: string }>
-      : this.db.db.prepare(sql).all() as Array<{ diverged: number; actual_model: string }>;
+      ? 'SELECT COUNT(*) as cnt FROM routing_decisions WHERE session_id = ?'
+      : 'SELECT COUNT(*) as cnt FROM routing_decisions';
+    const row = sessionId !== undefined
+      ? this.db.db.prepare(sql).get(sessionId) as { cnt: number }
+      : this.db.db.prepare(sql).get() as { cnt: number };
+    return row.cnt;
   }
 
-  private computeAccuracy(decisions: Array<{ diverged: number }>): number | null {
+  /**
+   * Compute trend (simple linear slope) of findings_per_1k_tokens over the last 5 sessions.
+   * Returns negative slope if declining, null if insufficient data.
+   */
+  private computeEfficiencyTrend(_sessionId?: number): number | null {
+    const rows = this.db.db.prepare(
+      `SELECT metric_value FROM harness_metrics
+       WHERE metric_name = 'efficiency.findings_per_1k_tokens' AND metric_value IS NOT NULL
+       ORDER BY id DESC LIMIT 5`
+    ).all() as Array<{ metric_value: number }>;
+    if (rows.length < 5) return null;
+    // Rows are newest-first; reverse for chronological order
+    const values = rows.map(r => r.metric_value).reverse();
+    // Simple linear regression slope: sum((x - x_mean)(y - y_mean)) / sum((x - x_mean)^2)
+    const n = values.length;
+    const xMean = (n - 1) / 2;
+    const yMean = values.reduce((s, v) => s + v, 0) / n;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = i - xMean;
+      num += dx * (values[i] - yMean);
+      den += dx * dx;
+    }
+    return den === 0 ? null : num / den;
+  }
+
+  private getDecisions(sessionId?: number): Array<{ success: number; actual_model: string }> {
+    // ADR-005: accuracy uses actual success (trajectory outcome), not diverged==0.
+    // Join routing_decisions to sona_trajectories to get outcome field.
+    const sql = sessionId !== undefined
+      ? `SELECT rd.actual_model,
+           CASE WHEN st.outcome = 'success' THEN 1 ELSE 0 END as success
+         FROM routing_decisions rd
+         LEFT JOIN sona_trajectories st ON rd.trajectory_id = st.id
+         WHERE rd.session_id = ? ORDER BY rd.timestamp`
+      : `SELECT rd.actual_model,
+           CASE WHEN st.outcome = 'success' THEN 1 ELSE 0 END as success
+         FROM routing_decisions rd
+         LEFT JOIN sona_trajectories st ON rd.trajectory_id = st.id
+         ORDER BY rd.timestamp`;
+    return sessionId !== undefined
+      ? this.db.db.prepare(sql).all(sessionId) as Array<{ success: number; actual_model: string }>
+      : this.db.db.prepare(sql).all() as Array<{ success: number; actual_model: string }>;
+  }
+
+  private computeAccuracy(decisions: Array<{ success: number }>): number | null {
     if (decisions.length < MIN_DECISIONS_FOR_ACCURACY) return null;
-    const successful = decisions.filter(d => d.diverged === 0).length;
+    const successful = decisions.filter(d => d.success === 1).length;
     return successful / decisions.length;
   }
 
-  private computeVelocity(decisions: Array<{ diverged: number }>): number | null {
+  private computeVelocity(decisions: Array<{ success: number }>): number | null {
     if (decisions.length < MIN_DECISIONS_FOR_ACCURACY * 2) return null;
     const mid = Math.floor(decisions.length / 2);
     const firstHalf = decisions.slice(0, mid);
     const secondHalf = decisions.slice(mid);
-    const firstRate = firstHalf.filter(d => d.diverged === 0).length / firstHalf.length;
-    const secondRate = secondHalf.filter(d => d.diverged === 0).length / secondHalf.length;
+    const firstRate = firstHalf.filter(d => d.success === 1).length / firstHalf.length;
+    const secondRate = secondHalf.filter(d => d.success === 1).length / secondHalf.length;
     return secondRate - firstRate;
   }
 
@@ -142,9 +313,18 @@ export class MetricsCollector {
     // proxy — it captures the routing decision type (e.g., 'hnsw:opus:architecture',
     // 'keyword:format', 'default', 'prior-override:refactor'). We group by basis to show
     // success rate per routing strategy, which maps to the intent of per-agent-type metrics.
+    // ADR-005: per-agent success uses trajectory outcome, not diverged==0.
     const sql = sessionId !== undefined
-      ? 'SELECT basis, COUNT(*) as total, SUM(CASE WHEN diverged = 0 THEN 1 ELSE 0 END) as correct FROM routing_decisions WHERE session_id = ? GROUP BY basis'
-      : 'SELECT basis, COUNT(*) as total, SUM(CASE WHEN diverged = 0 THEN 1 ELSE 0 END) as correct FROM routing_decisions GROUP BY basis';
+      ? `SELECT rd.basis, COUNT(*) as total,
+           SUM(CASE WHEN st.outcome = 'success' THEN 1 ELSE 0 END) as correct
+         FROM routing_decisions rd
+         LEFT JOIN sona_trajectories st ON rd.trajectory_id = st.id
+         WHERE rd.session_id = ? GROUP BY rd.basis`
+      : `SELECT rd.basis, COUNT(*) as total,
+           SUM(CASE WHEN st.outcome = 'success' THEN 1 ELSE 0 END) as correct
+         FROM routing_decisions rd
+         LEFT JOIN sona_trajectories st ON rd.trajectory_id = st.id
+         GROUP BY rd.basis`;
     const rows = sessionId !== undefined
       ? this.db.db.prepare(sql).all(sessionId) as Array<{ basis: string; total: number; correct: number }>
       : this.db.db.prepare(sql).all() as Array<{ basis: string; total: number; correct: number }>;

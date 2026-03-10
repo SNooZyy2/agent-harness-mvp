@@ -67,7 +67,7 @@ describe('pre-task.sh hook script', () => {
     );
 
     expect(result.stdout).toContain('[HARNESS v1]');
-    expect(result.stdout).toContain('[ROUTE]');
+    expect(result.stdout).toContain('[ROUTING]');
   });
 
   it('produces no output when sidecar is down (fail-open, ADR-002)', async () => {

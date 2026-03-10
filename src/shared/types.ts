@@ -111,6 +111,8 @@ export interface SonaEngineLike {
   addStep?(trajId: number, step: { context: string; action: string; quality: number }): void;
   tick(): void;
   forceLearn(): void;
+  /** Flush instant loop state (ADR-003 shutdown step 2). Optional — not all implementations support it. */
+  flush?(): void;
   getStats(): string;
   getPatterns(): LearnedPattern[];
   isEnabled(): boolean;

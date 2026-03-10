@@ -26,13 +26,13 @@ describe('Embedding Quality Verification (ADR-007 Part 2, M6)', () => {
     expect(cosineSimilarity(a, b)).toBe(0);
   });
 
-  it('detects hash-based embeddings as non-semantic (fails sanity check)', () => {
+  it('detects hash-based embeddings as non-semantic (fails sanity check)', async () => {
     // hashEmbed is deterministic hash-based, not semantic — should fail the check
-    const result = verifyEmbeddingQuality(hashEmbed);
+    const result = await verifyEmbeddingQuality(hashEmbed);
     expect(result).toBe(false);
   });
 
-  it('passes with a mock semantic embedder', () => {
+  it('passes with a mock semantic embedder', async () => {
     // Create a fake embedder where related terms produce similar vectors
     const fakeEmbed = (text: string): Float32Array => {
       const vec = new Float32Array(384);
@@ -52,10 +52,10 @@ describe('Embedding Quality Verification (ADR-007 Part 2, M6)', () => {
       if (norm > 0) for (let i = 0; i < vec.length; i++) vec[i] /= norm;
       return vec;
     };
-    expect(verifyEmbeddingQuality(fakeEmbed)).toBe(true);
+    expect(await verifyEmbeddingQuality(fakeEmbed)).toBe(true);
   });
 
-  it('fails when related and unrelated have similar cosine similarity', () => {
+  it('fails when related and unrelated have similar cosine similarity', async () => {
     // An embedder where everything is equally similar → not semantic
     const constantEmbed = (_text: string): Float32Array => {
       const vec = new Float32Array(384);
@@ -63,6 +63,6 @@ describe('Embedding Quality Verification (ADR-007 Part 2, M6)', () => {
       return vec;
     };
     // All pairs have similarity 1.0, so related > unrelated + 0.1 fails
-    expect(verifyEmbeddingQuality(constantEmbed)).toBe(false);
+    expect(await verifyEmbeddingQuality(constantEmbed)).toBe(false);
   });
 });

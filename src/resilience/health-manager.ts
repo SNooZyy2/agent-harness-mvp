@@ -86,21 +86,27 @@ export class HealthManager {
 
 /**
  * ADR-007 §Part 1: Level computation from ComponentHealth.
- * Matches the spec's computeLevel function exactly.
+ *
+ * 'down' components remove their capability entirely.
+ * 'degraded' components are treated as functionally absent for level purposes —
+ * a degraded component cannot be relied on for the level it supports.
+ * This ensures the system operates at the highest level its *healthy* components support.
  */
 export function computeLevel(health: ComponentHealth): DegradationLevel {
-  // Router down, invalid embeddings, or poor accuracy → static/minimal
-  if (health.router === 'down' || !health.embeddingsValid || health.routingAccuracy < 0.6) {
+  const isComponentDown = (state: string): boolean => state === 'down' || state === 'degraded';
+
+  // Router down/degraded, invalid embeddings, or poor accuracy → static/minimal
+  if (isComponentDown(health.router) || !health.embeddingsValid || health.routingAccuracy < 0.6) {
     if (health.symbolIndex === 'up') return DegradationLevel.Static;
     return DegradationLevel.Minimal;
   }
-  // SONA down → Learning (router still active)
-  if (health.sona === 'down') {
+  // SONA down/degraded → Learning (router still active)
+  if (isComponentDown(health.sona)) {
     if (health.symbolIndex === 'up') return DegradationLevel.Learning;
     return DegradationLevel.Minimal;
   }
-  // SymbolIndex down → Minimal
-  if (health.symbolIndex === 'down') return DegradationLevel.Minimal;
+  // SymbolIndex down/degraded → Minimal
+  if (isComponentDown(health.symbolIndex)) return DegradationLevel.Minimal;
   return DegradationLevel.Full;
 }
 

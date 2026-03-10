@@ -169,8 +169,9 @@ export class TrajectoryRecorder {
         }
       }
 
-      // Persist EWC state (ADR-003 Part 6: periodic persistence)
+      // ADR-003: periodic persistence after every background learning cycle
       this.persistEwcState();
+      this.persistPatterns();
     } catch {
       // Non-fatal: background learning failure doesn't affect request handling
     }
@@ -217,7 +218,7 @@ export class TrajectoryRecorder {
     if (this.sonaEngine) {
       // ADR-003 shutdown steps: 1. forceLearn, 2. flush, 3. persist
       try { this.sonaEngine.forceLearn(); } catch { /* best-effort */ }
-      try { (this.sonaEngine as { flush?: () => void }).flush?.(); } catch { /* best-effort */ }
+      try { this.sonaEngine.flush?.(); } catch { /* best-effort */ }
       try { this.persistEwcState(); } catch { /* best-effort */ }
       try { this.persistPatterns(); } catch { /* best-effort */ }
     }

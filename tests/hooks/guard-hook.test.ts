@@ -229,7 +229,7 @@ describe('guard.sh hook script', () => {
     );
 
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain('"block":true');
+    expect(result.stdout).toContain('[GUARD] BLOCKED');
   });
 
   it('exits 0 and produces no blocking output for safe commands', async () => {

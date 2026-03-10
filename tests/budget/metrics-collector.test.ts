@@ -130,10 +130,12 @@ describe('MetricsCollector (ADR-005 B1)', () => {
 });
 
 function insertDecision(db: HarnessDb, opts: { diverged: number; actual_model?: string; session_id?: number; basis?: string }) {
-  // First insert a trajectory so the FK is valid
+  // Map diverged to trajectory outcome: diverged=0 → success, diverged=1 → failure
+  // This aligns with the M5 fix: accuracy uses trajectory outcome, not diverged flag.
+  const outcome = opts.diverged === 0 ? 'success' : 'failure';
   const trajResult = db.db.prepare(
-    'INSERT INTO sona_trajectories (session_id, task_description, model, quality) VALUES (?, ?, ?, ?)'
-  ).run(opts.session_id ?? 1, 'test task', opts.actual_model ?? 'sonnet', 0.8);
+    'INSERT INTO sona_trajectories (session_id, task_description, model, quality, outcome) VALUES (?, ?, ?, ?, ?)'
+  ).run(opts.session_id ?? 1, 'test task', opts.actual_model ?? 'sonnet', 0.8, outcome);
   const trajectoryId = Number(trajResult.lastInsertRowid);
 
   db.db.prepare(

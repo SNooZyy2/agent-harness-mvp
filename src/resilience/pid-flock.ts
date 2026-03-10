@@ -9,6 +9,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+/** Default PID file path per ADR-007 Part 5. */
+export const DEFAULT_PID_PATH = '.claude-flow/sidecar.pid';
+
 export interface PidFlockResult {
   readonly acquired: boolean;
   readonly existingPid?: number;

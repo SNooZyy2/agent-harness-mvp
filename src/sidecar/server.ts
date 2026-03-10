@@ -20,6 +20,7 @@ import { DriftDetector } from '../routing/drift-detection.js';
 import { EventDedup } from '../routing/event-dedup.js';
 import { DbWriteDedup } from '../routing/db-write-dedup.js';
 import { addWorkflowPrefix, extractWorkflowPrefix } from '../resilience/workflow-prefix.js';
+import { InFlightRegistry } from '../routing/in-flight-registry.js';
 import { verifyEmbeddingQuality } from '../resilience/embedding-quality.js';
 import { hashEmbed } from '../shared/hash-embed.js';
 import { normalizeRouteRequest, normalizeLearnRequest, isProcessAlive } from './request-normalizers.js';
@@ -78,6 +79,7 @@ export class SidecarServer {
   private memoryCeiling: MemoryCeiling | null = null;
   private readonly threatDetection = new ThreatDetectionService();
   private readonly manifestFormatter = new ManifestFormatter();
+  readonly inFlightRegistry = new InFlightRegistry();
   private initDeps: InitDeps = {};
 
   constructor(configOverrides?: Partial<HarnessConfig>) {
@@ -110,6 +112,7 @@ export class SidecarServer {
 
     // Open harness.db
     this.harnessDb = openHarnessDb(this.config.dbPath);
+    this.sessionBuffer.setDb(this.harnessDb);
 
     // Initialize native accelerator
     await this.accelerator.initialize();
@@ -160,7 +163,7 @@ export class SidecarServer {
 
     // Mock embedding detection (ADR-007 Part 2, M6)
     // Hash-based embeddings are non-semantic; if detected, block learned routing
-    const embeddingsValid = verifyEmbeddingQuality(hashEmbed);
+    const embeddingsValid = await verifyEmbeddingQuality(hashEmbed);
     this.healthManager.updateEmbeddingsValid(embeddingsValid);
     if (!embeddingsValid) {
       process.stderr.write(JSON.stringify({
@@ -567,8 +570,9 @@ export class SidecarServer {
 
     let request: RouteRequest;
     let targetFile: string | undefined;
+    let parsed: Record<string, unknown>;
     try {
-      const parsed = JSON.parse(body) as Record<string, unknown>;
+      parsed = JSON.parse(body) as Record<string, unknown>;
       request = normalizeRouteRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
       // ADR-006 Part 6: optional targetFile for manifest enrichment
@@ -579,6 +583,29 @@ export class SidecarServer {
       res.writeHead(400);
       res.end(JSON.stringify({ error: 'invalid_request', detail: (e as Error).message }));
       return;
+    }
+
+    // D13 Layer 1: In-flight registry check (ADR-004 Part 6)
+    // If the request provides sessionId and fileId, check for duplicate/in-flight work
+    const fileId = typeof parsed.fileId === 'number' ? parsed.fileId as number : undefined;
+    const depth = typeof parsed.depth === 'string'
+      ? parsed.depth as 'SURFACE' | 'DEEP'
+      : 'SURFACE';
+    if (request.sessionId !== undefined && fileId !== undefined) {
+      const action = this.inFlightRegistry.checkAndRegister(
+        request.sessionId, fileId, depth, request.agentType ?? '',
+      );
+      if (action === 'skip') {
+        res.writeHead(200);
+        res.end(JSON.stringify({ skipped: true, reason: 'in-flight or completed at equal/greater depth' }));
+        return;
+      }
+      if (action === 'queue') {
+        res.writeHead(200);
+        res.end(JSON.stringify({ queued: true, reason: 'same work already in-flight' }));
+        return;
+      }
+      // 'dispatch' and 'deepen' proceed normally
     }
 
     // Circuit breaker check (ADR-007)
@@ -615,10 +642,11 @@ export class SidecarServer {
     // Inject drift canary (ADR-004 Part 5)
     const canary = this.driftDetector.createCanary(request.taskDescription);
 
-    // Assemble enrichment via TokenBudget (ADR-004 §004.3)
+    // Assemble enrichment via TokenBudget (ADR-004 §004.3, D12 priority order)
+    // Priority 6 = Routing metadata, Priority 7 = Session context (drop first)
     const allSlots: BudgetSlot[] = [
-      { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
-      { priority: 6, tag: 'META', content: `canary=${canary.nonce}`, maxTokens: this.tokenBudget.slotBudgets.learning },
+      { priority: 6, tag: 'ROUTING', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
+      { priority: 7, tag: 'META', content: `canary=${canary.nonce}`, maxTokens: this.tokenBudget.slotBudgets.learning },
     ];
     // Add enrichment sections as slots with appropriate budgets (ADR-004 D12)
     if (routeResult.enrichment) {
@@ -746,9 +774,13 @@ export class SidecarServer {
     }
 
     if (acceptsText) {
+      // Gather pattern count and buffer size for dense format (ADR-003 pseudocode)
+      const patternCount = this.harnessDb?.getPatternCount() ?? 0;
+      const sonaStats = this.recorder?.getSonaStats();
+      const bufferSize = typeof sonaStats?.bufferSize === 'number' ? sonaStats.bufferSize : 0;
       res.setHeader('Content-Type', 'text/plain');
       res.writeHead(200);
-      res.end(formatLearnResponse(response));
+      res.end(formatLearnResponse(response, { patternCount, bufferSize }));
     } else {
       res.writeHead(200);
       res.end(JSON.stringify(response));
