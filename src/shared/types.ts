@@ -78,6 +78,7 @@ export interface LearnRequest {
   readonly totalLines?: number;
   readonly hasHighSeverity?: boolean;
   readonly durationMs?: number;
+  readonly isShadow?: boolean;
 }
 
 export interface LearnResponse {

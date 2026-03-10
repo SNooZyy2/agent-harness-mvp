@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS routing_decisions (
   confidence REAL NOT NULL,
   basis TEXT NOT NULL DEFAULT 'fallback',
   diverged INTEGER NOT NULL DEFAULT 0,
+  is_shadow INTEGER NOT NULL DEFAULT 0,
   timestamp INTEGER NOT NULL
 );
 
@@ -89,6 +90,16 @@ CREATE TABLE IF NOT EXISTS harness_metrics (
 CREATE TABLE IF NOT EXISTS metadata (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- ADR-002 Part 4: File access recording for record hook
+CREATE TABLE IF NOT EXISTS file_access_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  access_type TEXT NOT NULL CHECK(access_type IN ('read', 'write')),
+  timestamp TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- ADR-005: Indexes on harness_metrics for efficient querying
