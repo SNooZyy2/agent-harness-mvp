@@ -31,6 +31,7 @@ import { filterSlotsForAgent } from '../budget/slot-filter.js';
 import { getTierBudget } from '../budget/tier-budget.js';
 import { MemoryCeiling } from '../budget/memory-ceiling.js';
 import { ThreatDetectionService } from '../resilience/threat-detection.js';
+import { ManifestFormatter } from '../index/manifest-formatter.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB request body limit (ADR-001 safety)
 
@@ -59,6 +60,7 @@ export class SidecarServer {
   private metricsCollector: MetricsCollector | null = null;
   private memoryCeiling: MemoryCeiling | null = null;
   private readonly threatDetection = new ThreatDetectionService();
+  private readonly manifestFormatter = new ManifestFormatter();
   private divergenceCount = 0;
   private perCategoryDivergences = new Map<string, number>();
 
@@ -392,6 +394,9 @@ export class SidecarServer {
     if (method === 'POST' && url.pathname === '/guard') {
       return this.handleBody(req, res, (body) => this.handleGuard(body, res));
     }
+    if (method === 'GET' && url.pathname === '/manifest') {
+      return this.handleManifest(url, res);
+    }
 
     res.writeHead(404);
     res.end(JSON.stringify({ error: 'not_found' }));
@@ -447,10 +452,15 @@ export class SidecarServer {
     }
 
     let request: RouteRequest;
+    let targetFile: string | undefined;
     try {
       const parsed = JSON.parse(body) as Record<string, unknown>;
       request = normalizeRouteRequest(parsed);
       if (!request.taskDescription) throw new Error('taskDescription required');
+      // ADR-006 Part 6: optional targetFile for manifest enrichment
+      if (typeof parsed.targetFile === 'string' && parsed.targetFile) {
+        targetFile = parsed.targetFile;
+      }
     } catch (e) {
       res.writeHead(400);
       res.end(JSON.stringify({ error: 'invalid_request', detail: (e as Error).message }));
@@ -501,6 +511,17 @@ export class SidecarServer {
       for (const section of routeResult.enrichment) {
         allSlots.push({ priority: section.priority, tag: section.tag, content: section.content, maxTokens: section.tokens });
       }
+    }
+
+    // ADR-006 Part 6: Manifest enrichment (Priority 5 — first thing dropped under budget pressure)
+    if (targetFile && this.harnessDb) {
+      try {
+        const manifest = this.manifestFormatter.formatManifest(targetFile, this.harnessDb);
+        if (manifest) {
+          const manifestTokens = Math.ceil(manifest.length / 4);
+          allSlots.push({ priority: 5, tag: 'SYM', content: manifest, maxTokens: manifestTokens });
+        }
+      } catch { /* fail-open: manifest generation failure is non-fatal */ }
     }
 
     // B4: Filter slots by agent type (ADR-005 progressive disclosure)
@@ -710,6 +731,27 @@ export class SidecarServer {
       res.writeHead(200);
       res.end(JSON.stringify({ block: false }));
     }
+  }
+
+  /** ADR-006 Part 6: GET /manifest?file=<path> — return plain text symbol manifest. */
+  private handleManifest(url: URL, res: http.ServerResponse): void {
+    if (!this.harnessDb) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'db_not_ready' }));
+      return;
+    }
+
+    const filePath = url.searchParams.get('file') ?? '';
+    if (!filePath) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'missing_file_param' }));
+      return;
+    }
+
+    const manifest = this.manifestFormatter.formatManifest(filePath, this.harnessDb);
+    res.setHeader('Content-Type', 'text/plain');
+    res.writeHead(200);
+    res.end(manifest);
   }
 
   private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {
