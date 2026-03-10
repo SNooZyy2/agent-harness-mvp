@@ -27,7 +27,8 @@ interface PatternEntry {
 const DEFAULT_CONFIDENCE_THRESHOLD = 0.7;
 
 // Zero-width characters to strip during preprocessing
-const ZERO_WIDTH_RE = /[\u200B\u200C\u200D\uFEFF\u2060\u180E]/g;
+// eslint-disable-next-line no-misleading-character-class
+const ZERO_WIDTH_RE = /[\u200B\u200C\u200D\uFEFF\u2060]/g;
 
 // Safe command prefixes — only used when NO injection pattern matches
 const SAFE_COMMAND_PREFIXES = [

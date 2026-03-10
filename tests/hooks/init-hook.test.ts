@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { SidecarServer } from '../../src/sidecar/server.js';
 import { generateHooksConfig } from '../../src/hooks/hooks-config.js';
 import * as fs from 'node:fs';

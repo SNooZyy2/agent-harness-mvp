@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { SymbolParser } from '../../src/index/symbol-parser.js';
-import type { SymbolDef } from '../../src/index/symbol-parser.types.js';
 
 describe('SymbolParser', () => {
   const parser = new SymbolParser();

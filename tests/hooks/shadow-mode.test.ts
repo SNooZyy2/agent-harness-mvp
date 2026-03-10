@@ -134,10 +134,6 @@ describe('shadow mode — pre-task.sh behavior (ADR-002 Part 8)', () => {
     // Give the async request time to complete
     await new Promise(r => setTimeout(r, 200));
 
-    // Verify the sidecar processed the request (check routing_decisions table for shadow flag)
-    const row = server.db!.db.prepare(
-      'SELECT is_shadow FROM routing_decisions ORDER BY id DESC LIMIT 1'
-    ).get() as { is_shadow: number } | undefined;
     // Shadow mode sends X-Shadow header, which the sidecar records.
     // But routing_decisions are only written on /learn, not /route.
     // The shadow flag is verified via the /route endpoint test below.

@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   ThreatDetectionService,
-  type ThreatDetectionResult,
   type ThreatDetectionConfig,
 } from '../../src/resilience/threat-detection.js';
 
