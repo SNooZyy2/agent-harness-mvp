@@ -51,6 +51,100 @@ Reviews happen at risk boundaries, not on a schedule. Full plan: `docs/REVIEW-PL
 gh api repos/:owner/:repo/milestones --jq '.[] | select(.open_issues == 0 and .state == "open") | "REVIEW GATE: \(.title) — all issues closed, review required before proceeding"'
 ```
 
+### Review Cycle Protocol (MANDATORY)
+
+Reviews run in cycles until clean. **A PR cannot merge until a review cycle produces `PASS (0 issues)`.** Finding even one issue means the PR needs another cycle after fixes.
+
+**The rule:** If the last review cycle found issues, you are NOT done. Fix the issues, then run another full review cycle. Repeat until a cycle finds nothing. Do not start new implementation work while a PR has an unresolved review cycle.
+
+**Each review cycle gets ONE PR comment. The review results and scorecard are immutable history. Only the bug list within that comment gets edited as fixes land.** When a new cycle starts, post a new comment — don't edit the previous cycle's comment (except its bug statuses).
+
+**Review cycle comment format (one new comment per cycle, posted via `gh pr comment`):**
+```markdown
+## Review Cycle N — ADR Compliance Audit
+**Date**: YYYY-MM-DD
+**Tests**: X/Y passing, Z% replay accuracy
+
+### Scorecard
+| ADR | PASS | WARN | FAIL | Coverage |
+|-----|------|------|------|----------|
+| 001 Sidecar | ... | ... | ... | ...% |
+
+**Verdict:** NEEDS WORK (X issues, Y warnings)
+
+### Bugs (ALL must be fixed before next cycle)
+| # | Severity | ADR | Status | Issue | File:Line |
+|---|----------|-----|--------|-------|-----------|
+| 1 | critical | 003 | ❌ | description | src/learning/foo.ts:42 |
+| 2 | high | 004 | ❌ | description | src/routing/bar.ts:99 |
+| 3 | minor | 002 | ❌ | description | src/hooks/baz.ts:15 |
+
+### Warnings (tracked as GitHub Issues)
+| # | ADR | Issue Link | Description |
+|---|-----|------------|-------------|
+| 1 | 005 | #XX | description |
+| 2 | 007 | #XX | description |
+
+### Fix Commit: [`abc1234`](https://github.com/OWNER/REPO/commit/abc1234abcdef1234567890)
+| # | Fix |
+|---|-----|
+| 1 | what was done for bug 1 |
+| 2 | what was done for bug 2 |
+```
+
+**Severity handling:**
+- **Bugs (critical, high, minor)** — ALL severities are fixed in the current cycle. No bug is deferred, regardless of severity. A cycle with any unfixed bug cannot pass.
+- **Warnings** — not fixed in the review cycle, but each warning gets its own GitHub Issue, labeled with the relevant ADR label (e.g., `adr-003`) and `review-warning`. The issue title must reference the ADR and the specific concern. Example:
+```bash
+gh issue create --title "ADR-005 warn: memory profiler doesn't account for WASM heap" \
+  --label "adr-005,review-warning" \
+  --body "Found during PR #57 review cycle 3. File: src/budget/memory-profiler.ts:42. ..."
+```
+
+**Lifecycle of a cycle comment:**
+1. **Review finishes** → post the comment with scorecard, verdict, bug list (all ❌), and warning issues (already created as GitHub Issues with links)
+2. **Fixes land** → edit the SAME comment: update bug statuses to ✅, append the fix commit section at the bottom. Always link commit SHAs as live GitHub URLs: `[`abc1234`](https://github.com/OWNER/REPO/commit/<full-sha>)`. Never use bare SHAs.
+3. **Next cycle starts** → post a NEW comment for cycle N+1. The previous cycle's comment stays as-is (immutable history with ✅ statuses).
+4. **Final cycle** → the last comment has `**Verdict:** PASS (0 issues)`.
+
+**Editing bug statuses via CLI:**
+```bash
+# List comment IDs on a PR
+gh api repos/:owner/:repo/issues/<pr-number>/comments --jq '.[] | "\(.id): \(.body[:80])"'
+# Edit the current cycle's comment to update bug statuses and add fix commit
+gh api repos/:owner/:repo/issues/comments/<comment-id> -X PATCH -f body="$(cat <<'EOF'
+<updated body here>
+EOF
+)"
+```
+
+**Before starting any work, read the FULL review comments on the current RP's PR:**
+```bash
+# Read the ENTIRE comments — do NOT truncate with head/tail
+gh api repos/:owner/:repo/issues/<pr-number>/comments --jq '.[] | .body'
+```
+**IMPORTANT: Read the COMPLETE comment body. Do not use `head`, `tail`, or any truncation. Review comments can be hundreds of lines — every line matters. Agents that truncate review comments will miss bugs.**
+
+**Cycle rules:**
+1. Each cycle re-reviews ALL previous findings (verify fixes) plus the full diff (catch regressions from fixes)
+2. A cycle that finds even 1 issue produces `NEEDS WORK` — no partial passes
+3. Review cycles are cumulative: cycle 3 checks cycle 1 + 2 fixes plus any new issues
+4. The PR description should note the current review cycle count (e.g., "Review: cycle 4 in progress")
+5. There is no maximum number of cycles — quality is the only exit criterion
+6. All review findings and fixes are posted as PR comments — never tracked only locally
+7. **Never use markdown checkboxes (`- [ ]` / `- [x]`) in PR comments.** Use ❌ for open/unfixed issues and ✅ for verified fixes. Checkboxes are clickable in GitHub and can be toggled accidentally, corrupting review state
+8. One comment per review cycle. Edit only to update bug statuses (❌→✅) and append the fix commit section. Never edit the scorecard, verdict, or review results — those are immutable history
+
+### Automated Review Loop
+
+To run the full review→fix→re-review loop with fresh context windows:
+```bash
+./scripts/review-loop.sh <pr-number>          # run until PASS
+./scripts/review-loop.sh <pr-number> 5        # run up to 5 cycles
+```
+
+Each step launches a fresh Claude Code session (clean context, re-reads CLAUDE.md). The PR comments are the state machine — the script checks the last verdict to decide whether to review or fix next. No local state is carried between sessions.
+
 ## ADRs Are the Spec — Read Before You Code
 
 | ADR | File | What It Specifies |
