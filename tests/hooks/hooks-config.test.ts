@@ -40,10 +40,18 @@ describe('generateHooksConfig', () => {
     expect(config.hooks.PostToolUse[0].command).toContain('post-task.sh');
   });
 
-  it('ADR-1 scope has exactly 2 hooks (pre-task + post-task)', () => {
+  it('has 3 hooks: pre-task, post-task, and record', () => {
     const config = generateHooksConfig('/path/to/harness');
     expect(config.hooks.PreToolUse).toHaveLength(1);
-    expect(config.hooks.PostToolUse).toHaveLength(1);
+    expect(config.hooks.PostToolUse).toHaveLength(2);
+  });
+
+  it('record hook matches file access tools and uses 1000ms timeout', () => {
+    const config = generateHooksConfig('/path/to/harness');
+    const recordHook = config.hooks.PostToolUse[1];
+    expect(recordHook.matcher).toBe('Write|Edit|Read|Grep|Glob');
+    expect(recordHook.command).toContain('record.sh');
+    expect(recordHook.timeout).toBe(1000);
   });
 
   it('uses $HARNESS_DIR variable when no explicit path provided (m4)', () => {

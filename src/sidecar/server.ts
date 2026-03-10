@@ -384,6 +384,9 @@ export class SidecarServer {
       const acceptsText = (req.headers.accept ?? '').includes('text/plain');
       return this.handleBody(req, res, (body) => this.handleLearn(body, res, acceptsText));
     }
+    if (method === 'POST' && url.pathname === '/record') {
+      return this.handleBody(req, res, (body) => this.handleRecord(body, res));
+    }
 
     res.writeHead(404);
     res.end(JSON.stringify({ error: 'not_found' }));
@@ -615,6 +618,51 @@ export class SidecarServer {
       res.writeHead(200);
       res.end(JSON.stringify(response));
     }
+  }
+
+  /** ADR-002 Part 4: Record file access events from record.sh hook. */
+  private handleRecord(body: string, res: http.ServerResponse): void {
+    if (!this.harnessDb) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'db_not_ready' }));
+      return;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(body) as Record<string, unknown>;
+    } catch (e) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_json', detail: (e as Error).message }));
+      return;
+    }
+
+    const toolName = parsed.tool_name;
+    const filePath = parsed.file_path;
+    const sessionId = parsed.session_id;
+
+    if (typeof toolName !== 'string' || typeof filePath !== 'string' || typeof sessionId !== 'string') {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'invalid_request', detail: 'tool_name, file_path, and session_id are required strings' }));
+      return;
+    }
+
+    const writeTools = new Set(['Write', 'Edit']);
+    const accessType = writeTools.has(toolName) ? 'write' : 'read';
+    const timestamp = typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString();
+
+    try {
+      this.harnessDb.db.prepare(
+        'INSERT INTO file_access_log (session_id, file_path, tool_name, access_type, timestamp) VALUES (?, ?, ?, ?, ?)'
+      ).run(sessionId, filePath, toolName, accessType, timestamp);
+    } catch (e) {
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: 'db_write_failed', detail: (e as Error).message }));
+      return;
+    }
+
+    res.writeHead(200);
+    res.end(JSON.stringify({}));
   }
 
   private handleBody(req: http.IncomingMessage, res: http.ServerResponse, handler: (body: string) => void): void {

@@ -40,6 +40,12 @@ export function generateHooksConfig(harnessDir?: string): HooksConfig {
           command: `${dirRef}/post-task.sh`,
           timeout: 2000,
         },
+        {
+          matcher: 'Write|Edit|Read|Grep|Glob',
+          type: 'command',
+          command: `${dirRef}/record.sh`,
+          timeout: 1000,
+        },
       ],
     },
   };
