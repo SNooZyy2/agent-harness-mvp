@@ -44,10 +44,12 @@ describe('formatRouteResponse', () => {
     expect(output).toContain('[ROUTE] model=opus confidence=0.8 basis=keyword:security');
   });
 
-  it('includes [HISTORY] line when enrichment has history data', () => {
+  it('includes enrichment section lines when enrichment provided', () => {
     const enriched: RouteResponse = {
       ...baseResponse,
-      enrichment: { similar: '5', succeeded: '4', avg_time: '2.1min' },
+      enrichment: [
+        { priority: 3, tag: 'HISTORY', content: 'similar=5 succeeded=4 avg_time=2.1min', tokens: 20 },
+      ],
     };
     const output = formatRouteResponse(enriched);
     expect(output).toContain('[HISTORY]');
@@ -63,12 +65,11 @@ describe('formatRouteResponse', () => {
   it('stays under 200 tokens per hook (ADR-002 token ceiling)', () => {
     const enriched: RouteResponse = {
       ...baseResponse,
-      enrichment: {
-        similar: '5', succeeded: '4', avg_time: '2.1min',
-        last_failure: 'wrong_agent',
-        symbols: 'auth.ts: 47 exports, 12 consumed by middleware.ts',
-        deps: 'auth.ts → jwt-utils.ts (import), → user-model.ts (type)',
-      },
+      enrichment: [
+        { priority: 2, tag: 'SYMBOLS', content: 'auth.ts: 47 exports, 12 consumed by middleware.ts', tokens: 20 },
+        { priority: 3, tag: 'DEPS', content: 'auth.ts → jwt-utils.ts (import), → user-model.ts (type)', tokens: 25 },
+        { priority: 4, tag: 'HISTORY', content: 'similar=5 succeeded=4 avg_time=2.1min last_failure=wrong_agent', tokens: 20 },
+      ],
     };
     const output = formatRouteResponse(enriched);
     const tokens = estimateTokens(output);
@@ -86,10 +87,12 @@ describe('formatRouteResponse', () => {
   });
 
   it('truncates output if it would exceed 200 tokens', () => {
-    const bigEnrichment: Record<string, string> = {};
-    for (let i = 0; i < 50; i++) {
-      bigEnrichment[`key${i}`] = 'x'.repeat(20);
-    }
+    const bigEnrichment = Array.from({ length: 50 }, (_, i) => ({
+      priority: i + 2,
+      tag: `KEY${i}`,
+      content: 'x'.repeat(20),
+      tokens: 10,
+    }));
     const response: RouteResponse = { ...baseResponse, enrichment: bigEnrichment };
     const output = formatRouteResponse(response);
     expect(estimateTokens(output)).toBeLessThanOrEqual(200);

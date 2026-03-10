@@ -107,8 +107,8 @@ export class TrajectoryRecorder {
       VALUES (?, ?, ?, ?, ?, ?)
     `);
     const decisionStmt = this.harnessDb.db.prepare(`
-      INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, basis, diverged)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, quality, confidence, basis, diverged)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const divergenceStmt = this.harnessDb.db.prepare(`
       INSERT INTO routing_divergences (session_id, task_category, recommended_model, actual_model, outcome, quality)
@@ -132,6 +132,7 @@ export class TrajectoryRecorder {
           request.sessionId ?? null,
           request.recommendedModel,
           request.model,
+          quality,
           request.routeConfidence ?? 0.5,
           request.routeBasis ?? 'heuristic',
           diverged ? 1 : 0,

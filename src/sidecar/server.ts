@@ -1,7 +1,7 @@
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import Database from 'better-sqlite3';
-import { type HarnessConfig, type HealthStatus, type RouteRequest, type LearnRequest, type SidecarState } from '../shared/types.js';
+import { type HarnessConfig, type HealthStatus, type RouteRequest, type RouteResponse, type LearnRequest, type SidecarState } from '../shared/types.js';
 import { loadConfig } from '../shared/config.js';
 import { openHarnessDb } from '../shared/db.js';
 import { NativeAccelerator } from './native-accelerator.js';
@@ -435,12 +435,10 @@ export class SidecarServer {
       { priority: 1, tag: 'ROUTE', content: `model=${routeResult.tier} confidence=${routeResult.confidence} basis=${routeResult.reason}`, maxTokens: this.tokenBudget.slotBudgets.routing },
       { priority: 6, tag: 'META', content: `canary=${canary.nonce}`, maxTokens: this.tokenBudget.slotBudgets.learning },
     ];
-    // Add enrichment data as lower-priority slots with appropriate budgets
+    // Add enrichment sections as slots with appropriate budgets (ADR-004 D12)
     if (routeResult.enrichment) {
-      for (const [key, value] of Object.entries(routeResult.enrichment)) {
-        const isSymbolData = key.toLowerCase().includes('symbol') || key.toLowerCase().includes('dep');
-        const maxTokens = isSymbolData ? this.tokenBudget.slotBudgets.symbols : this.tokenBudget.slotBudgets.session;
-        allSlots.push({ priority: 5, tag: key.toUpperCase(), content: `${key}=${value}`, maxTokens });
+      for (const section of routeResult.enrichment) {
+        allSlots.push({ priority: section.priority, tag: section.tag, content: section.content, maxTokens: section.tokens });
       }
     }
 
@@ -458,8 +456,9 @@ export class SidecarServer {
       } catch { /* non-fatal */ }
     }
 
-    const response = {
+    const response: RouteResponse = {
       ...routeResult,
+      enrichment: assembled.sections.map(s => ({ priority: s.priority, tag: s.tag, content: s.content, tokens: s.tokens })),
       totalTokens: assembled.totalTokens,
       droppedPriorities: assembled.droppedPriorities,
     };

@@ -136,6 +136,6 @@ function insertDecision(db: HarnessDb, opts: { diverged: number; actual_model?: 
   const trajectoryId = Number(trajResult.lastInsertRowid);
 
   db.db.prepare(
-    'INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, confidence, basis, diverged) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(trajectoryId, opts.session_id ?? 1, 'sonnet', opts.actual_model ?? 'sonnet', 0.8, 'test', opts.diverged);
+    'INSERT INTO routing_decisions (trajectory_id, session_id, recommended_model, actual_model, quality, confidence, basis, diverged) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(trajectoryId, opts.session_id ?? 1, 'sonnet', opts.actual_model ?? 'sonnet', 0.75, 0.8, 'test', opts.diverged);
 }

@@ -33,13 +33,14 @@ CREATE TABLE IF NOT EXISTS sona_patterns (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- ADR-003: Routing decisions for divergence tracking
+-- ADR-003: Routing decisions for divergence tracking (includes quality for audit/replay)
 CREATE TABLE IF NOT EXISTS routing_decisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   trajectory_id INTEGER REFERENCES sona_trajectories(trajectory_id),
   session_id INTEGER,
   recommended_model TEXT NOT NULL,
   actual_model TEXT NOT NULL,
+  quality REAL,
   confidence REAL NOT NULL,
   basis TEXT NOT NULL DEFAULT 'fallback',
   diverged INTEGER NOT NULL DEFAULT 0,

@@ -44,12 +44,20 @@ export interface RouteRequest {
   readonly taskCategory?: string;
 }
 
+/** ADR-004 D12: Structured enrichment section with priority-ordered drop semantics. */
+export interface EnrichmentSection {
+  readonly priority: number;
+  readonly tag: string;       // e.g., '[SYMBOLS]', '[ROUTING]', '[SESSION]'
+  readonly content: string;
+  readonly tokens: number;    // estimated token count
+}
+
 export interface RouteResponse {
   readonly model: string;
   readonly confidence: number;
   readonly reason: string;
   readonly tier: 'haiku' | 'sonnet' | 'opus';
-  readonly enrichment?: Record<string, string>;
+  readonly enrichment?: readonly EnrichmentSection[];
   readonly totalTokens?: number;
   readonly droppedPriorities?: readonly number[];
 }

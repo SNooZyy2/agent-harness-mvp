@@ -139,6 +139,9 @@ describe('TrajectoryRecorder', () => {
     expect(decision.diverged).toBe(1);
     expect(decision.recommended_model).toBe('claude-sonnet-4-6');
     expect(decision.actual_model).toBe('claude-opus-4-6');
+    // M1: quality column persisted in routing_decisions (ADR-003)
+    expect(decision.quality).toBeGreaterThanOrEqual(0);
+    expect(decision.quality).toBeLessThanOrEqual(1);
 
     // Verify routing_divergences table
     const divergence = harnessDb.db.prepare(
