@@ -6,7 +6,24 @@ import type { RouteRequest, LearnRequest } from '../shared/types.js';
  */
 export function normalizeRouteRequest(parsed: Record<string, unknown>): RouteRequest {
   if (parsed.taskDescription) {
-    return parsed as unknown as RouteRequest;
+    if (typeof parsed.taskDescription !== 'string') {
+      throw new Error('taskDescription must be a string');
+    }
+    if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'number') {
+      throw new Error('sessionId must be a number');
+    }
+    if (parsed.agentType !== undefined && typeof parsed.agentType !== 'string') {
+      throw new Error('agentType must be a string');
+    }
+    if (parsed.taskCategory !== undefined && typeof parsed.taskCategory !== 'string') {
+      throw new Error('taskCategory must be a string');
+    }
+    return {
+      taskDescription: parsed.taskDescription,
+      sessionId: parsed.sessionId as number | undefined,
+      agentType: parsed.agentType as string | undefined,
+      taskCategory: parsed.taskCategory as string | undefined,
+    };
   }
   const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
   if (toolInput?.description) {
@@ -26,7 +43,56 @@ export function normalizeRouteRequest(parsed: Record<string, unknown>): RouteReq
  */
 export function normalizeLearnRequest(parsed: Record<string, unknown>): LearnRequest {
   if (parsed.taskDescription && parsed.model) {
-    return parsed as unknown as LearnRequest;
+    if (typeof parsed.taskDescription !== 'string') {
+      throw new Error('taskDescription must be a string');
+    }
+    if (typeof parsed.model !== 'string') {
+      throw new Error('model must be a string');
+    }
+    if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'number') {
+      throw new Error('sessionId must be a number');
+    }
+    if (parsed.outcome !== undefined && !['success', 'failure', 'partial', 'escalated'].includes(parsed.outcome as string)) {
+      throw new Error('outcome must be one of: success, failure, partial, escalated');
+    }
+    if (parsed.recommendedModel !== undefined && typeof parsed.recommendedModel !== 'string') {
+      throw new Error('recommendedModel must be a string');
+    }
+    if (parsed.taskCategory !== undefined && typeof parsed.taskCategory !== 'string') {
+      throw new Error('taskCategory must be a string');
+    }
+    if (parsed.findingsCount !== undefined && typeof parsed.findingsCount !== 'number') {
+      throw new Error('findingsCount must be a number');
+    }
+    if (parsed.linesAnalyzed !== undefined && typeof parsed.linesAnalyzed !== 'number') {
+      throw new Error('linesAnalyzed must be a number');
+    }
+    if (parsed.totalLines !== undefined && typeof parsed.totalLines !== 'number') {
+      throw new Error('totalLines must be a number');
+    }
+    if (parsed.hasHighSeverity !== undefined && typeof parsed.hasHighSeverity !== 'boolean') {
+      throw new Error('hasHighSeverity must be a boolean');
+    }
+    if (parsed.durationMs !== undefined && typeof parsed.durationMs !== 'number') {
+      throw new Error('durationMs must be a number');
+    }
+    if (parsed.eventId !== undefined && typeof parsed.eventId !== 'string') {
+      throw new Error('eventId must be a string');
+    }
+    return {
+      taskDescription: parsed.taskDescription,
+      model: parsed.model,
+      outcome: (parsed.outcome as LearnRequest['outcome']) ?? 'success',
+      sessionId: (parsed.sessionId as number) ?? 0,
+      recommendedModel: parsed.recommendedModel as string | undefined,
+      taskCategory: parsed.taskCategory as string | undefined,
+      findingsCount: parsed.findingsCount as number | undefined,
+      linesAnalyzed: parsed.linesAnalyzed as number | undefined,
+      totalLines: parsed.totalLines as number | undefined,
+      hasHighSeverity: parsed.hasHighSeverity as boolean | undefined,
+      durationMs: parsed.durationMs as number | undefined,
+      eventId: parsed.eventId as string | undefined,
+    };
   }
   const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
   const toolResult = parsed.tool_result as Record<string, unknown> | undefined;
