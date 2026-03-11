@@ -11,11 +11,11 @@ describe('NativeAccelerator', () => {
     expect(accel.level).toBeGreaterThanOrEqual(DegradationLevel.Minimal);
 
     const caps = accel.getCapabilities();
-    expect(caps.length).toBe(8);
+    expect(caps.length).toBe(11);
 
     const available = caps.filter(c => c.available);
     const missing = caps.filter(c => !c.available);
-    expect(available.length + missing.length).toBe(8);
+    expect(available.length + missing.length).toBe(11);
   });
 
   it('detects router package', async () => {
@@ -43,7 +43,7 @@ describe('NativeAccelerator', () => {
     await accel.initialize();
 
     const missing = accel.getMissingModules();
-    expect(accel.getNativeModules().length + missing.length).toBe(8);
+    expect(accel.getNativeModules().length + missing.length).toBe(11);
     if (accel.getNativeModules().length > 0) {
       expect(missing).toContain('rvfWasm');
     }
@@ -54,9 +54,9 @@ describe('NativeAccelerator', () => {
     await accel.initialize();
 
     const nativeCount = accel.getNativeModules().length;
-    if (nativeCount === 8) {
+    if (nativeCount === 11) {
       expect(accel.level).toBe(DegradationLevel.Full);
-    } else if (nativeCount >= 4) {
+    } else if (nativeCount >= 6) {
       expect(accel.level).toBe(DegradationLevel.Learning);
     } else if (nativeCount >= 1) {
       expect(accel.level).toBe(DegradationLevel.Static);
