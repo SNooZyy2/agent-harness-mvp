@@ -82,7 +82,7 @@ export class SidecarServer {
   private readonly threatDetection = new ThreatDetectionService();
   private readonly manifestFormatter = new ManifestFormatter();
   private depGraphQuerier: DependencyGraphQuerier | null = null;
-  readonly inFlightRegistry = new InFlightRegistry();
+  private readonly inFlightRegistry = new InFlightRegistry();
   private workerDaemon: WorkerDaemon | null = null;
   private initDeps: InitDeps = {};
 
@@ -269,6 +269,8 @@ export class SidecarServer {
     }
 
     // Write final HNSW snapshot after SONA flush, before closing DB (ADR-001 shutdown step 2)
+    // index_data is an empty buffer — native HNSW serialization not yet available (ADR-006 Phase 2).
+    // The vector_count is preserved so wake() knows how many vectors were active.
     if (this.harnessDb && this.router) {
       try {
         const vectorCount = this.router.getVectorCount();
@@ -276,11 +278,19 @@ export class SidecarServer {
           this.harnessDb.db.prepare(
             'INSERT OR REPLACE INTO hnsw_snapshot (id, index_data, vector_count, snapshot_timestamp) VALUES (1, ?, ?, datetime(\'now\'))'
           ).run(Buffer.alloc(0), vectorCount);
+          process.stderr.write(JSON.stringify({
+            event: 'hnsw_snapshot_placeholder',
+            detail: 'Native HNSW serialization unavailable — writing empty index_data with vector count only',
+            vectorCount,
+            timestamp: new Date().toISOString(),
+          }) + '\n');
         }
       } catch { /* non-fatal */ }
     }
 
+    // Flush pending trajectories before disposing recorder (ADR-001 shutdown, mirrors sleep() behavior)
     if (this.recorder) {
+      try { this.recorder.forceLearn(); } catch { /* non-fatal */ }
       this.recorder.dispose();
       this.recorder = null;
     }
@@ -303,6 +313,8 @@ export class SidecarServer {
     this._state = 'sleeping';
 
     // 1. Flush HNSW snapshot (ADR-001 Sleep step 1)
+    // index_data is an empty buffer — native HNSW serialization not yet available (ADR-006 Phase 2).
+    // The vector_count is preserved so wake() knows how many vectors were active.
     if (this.harnessDb && this.router) {
       try {
         const vectorCount = this.router.getVectorCount();
@@ -310,6 +322,12 @@ export class SidecarServer {
           this.harnessDb.db.prepare(
             'INSERT OR REPLACE INTO hnsw_snapshot (id, index_data, vector_count, snapshot_timestamp) VALUES (1, ?, ?, datetime(\'now\'))'
           ).run(Buffer.alloc(0), vectorCount);
+          process.stderr.write(JSON.stringify({
+            event: 'hnsw_snapshot_placeholder',
+            detail: 'Native HNSW serialization unavailable — writing empty index_data with vector count only',
+            vectorCount,
+            timestamp: new Date().toISOString(),
+          }) + '\n');
         }
       } catch { /* non-fatal */ }
     }
@@ -387,6 +405,17 @@ export class SidecarServer {
 
     // 3. Re-initialize NativeAccelerator (ADR-001 Wake step 3)
     await this.accelerator.initialize();
+
+    // 3b. Re-check embedding quality (ADR-007 Part 2, M6 — mirrors start() check)
+    const embeddingsValid = await verifyEmbeddingQuality(hashEmbed);
+    this.healthManager.updateEmbeddingsValid(embeddingsValid);
+    if (!embeddingsValid) {
+      process.stderr.write(JSON.stringify({
+        event: 'mock_embeddings_detected',
+        detail: 'Hash-based embeddings failed semantic sanity check — learned routing blocked',
+        timestamp: new Date().toISOString(),
+      }) + '\n');
+    }
 
     // 4. Resume memory ceiling checks
     if (this.memoryCeiling) {

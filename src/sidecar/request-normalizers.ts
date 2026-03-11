@@ -79,6 +79,15 @@ export function normalizeLearnRequest(parsed: Record<string, unknown>): LearnReq
     if (parsed.eventId !== undefined && typeof parsed.eventId !== 'string') {
       throw new Error('eventId must be a string');
     }
+    if (parsed.routeConfidence !== undefined && typeof parsed.routeConfidence !== 'number') {
+      throw new Error('routeConfidence must be a number');
+    }
+    if (parsed.routeBasis !== undefined && typeof parsed.routeBasis !== 'string') {
+      throw new Error('routeBasis must be a string');
+    }
+    if (parsed.isShadow !== undefined && typeof parsed.isShadow !== 'boolean') {
+      throw new Error('isShadow must be a boolean');
+    }
     return {
       taskDescription: parsed.taskDescription,
       model: parsed.model,
@@ -92,6 +101,9 @@ export function normalizeLearnRequest(parsed: Record<string, unknown>): LearnReq
       hasHighSeverity: parsed.hasHighSeverity as boolean | undefined,
       durationMs: parsed.durationMs as number | undefined,
       eventId: parsed.eventId as string | undefined,
+      routeConfidence: parsed.routeConfidence as number | undefined,
+      routeBasis: parsed.routeBasis as string | undefined,
+      isShadow: parsed.isShadow as boolean | undefined,
     };
   }
   const toolInput = parsed.tool_input as Record<string, unknown> | undefined;

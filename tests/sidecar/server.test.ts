@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SidecarServer } from '../../src/sidecar/server.js';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -339,5 +339,144 @@ describe('SidecarServer HTTP endpoints', () => {
   it('returns 404 for unknown endpoints', async () => {
     const res = await request(port, 'GET', '/nonexistent');
     expect(res.status).toBe(404);
+  });
+});
+
+describe('SidecarServer issue fixes', () => {
+  let server: SidecarServer;
+  let dir: string;
+
+  beforeEach(() => {
+    dir = tmpDir();
+  });
+
+  afterEach(async () => {
+    if (server) {
+      try { await server.stop(); } catch { /* may already be stopped */ }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // #146: inFlightRegistry is private — TypeScript enforces at compile time.
+  // This test verifies the typed interface does not expose it by checking
+  // that a type-level access would be an error (compile-time guarantee).
+  // At runtime, we verify it exists internally but is not on the public API type.
+  it('inFlightRegistry is declared private and not part of the public API (#146)', () => {
+    server = new SidecarServer({
+      port: 0,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    // Verify the property exists internally (it was previously readonly, now private readonly)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect((server as any).inFlightRegistry).toBeDefined();
+    // TypeScript prevents: server.inFlightRegistry — this is a compile-time check.
+    // The fact that this file compiles without accessing server.inFlightRegistry
+    // (and the field is declared `private`) proves the fix is in place.
+    // @ts-expect-error — accessing private property should be a TS error
+    void server.inFlightRegistry;
+  });
+
+  // #149: stop() should call forceLearn() before dispose()
+  it('stop() calls recorder.forceLearn() before dispose (#149)', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+
+    // Spy on the recorder's forceLearn and dispose via the private field
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const serverAny = server as any;
+    const recorder = serverAny.recorder;
+    const forceLearnSpy = vi.spyOn(recorder, 'forceLearn');
+    const disposeSpy = vi.spyOn(recorder, 'dispose');
+
+    await server.stop();
+
+    expect(forceLearnSpy).toHaveBeenCalled();
+    expect(disposeSpy).toHaveBeenCalled();
+    // forceLearn must be called before dispose
+    const forceLearnOrder = forceLearnSpy.mock.invocationCallOrder[0]!;
+    const disposeOrder = disposeSpy.mock.invocationCallOrder[0]!;
+    expect(forceLearnOrder).toBeLessThan(disposeOrder);
+  });
+
+  // #164: wake() re-checks embedding quality
+  it('wake() re-checks embedding quality after re-initializing accelerator (#164)', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+
+    // Capture stderr to check for embedding quality log during wake
+    const stderrWrites: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((...args: Parameters<typeof process.stderr.write>) => {
+      const msg = typeof args[0] === 'string' ? args[0] : args[0].toString();
+      stderrWrites.push(msg);
+      return origWrite(...args);
+    });
+
+    // Trigger sleep then wake
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const serverAny = server as any;
+    await serverAny.sleep();
+    expect(server.state).toBe('sleeping');
+
+    // Clear captured writes before wake
+    stderrWrites.length = 0;
+
+    await server.wake();
+    expect(server.state).toBe('running');
+
+    // Hash embeddings fail the semantic quality check, so we expect the mock_embeddings_detected event
+    const embeddingEvent = stderrWrites.find(w => w.includes('mock_embeddings_detected'));
+    expect(embeddingEvent).toBeDefined();
+
+    stderrSpy.mockRestore();
+  });
+
+  // #82: HNSW snapshot logs placeholder when serialization unavailable
+  it('sleep() logs hnsw_snapshot_placeholder when writing empty index_data (#82)', async () => {
+    const testPort = 17428 + Math.floor(Math.random() * 1000);
+    server = new SidecarServer({
+      port: testPort,
+      dbPath: path.join(dir, 'harness.db'),
+      pidFilePath: path.join(dir, 'harness.pid'),
+    });
+    await server.start();
+
+    // Insert a vector count > 0 scenario: seed a trajectory so SONA has data,
+    // but the native router won't have vectors in test (no native module).
+    // Instead, mock the router's getVectorCount to return > 0
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const serverAny = server as any;
+    if (serverAny.router) {
+      vi.spyOn(serverAny.router, 'getVectorCount').mockReturnValue(5);
+    }
+
+    const stderrWrites: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((...args: Parameters<typeof process.stderr.write>) => {
+      const msg = typeof args[0] === 'string' ? args[0] : args[0].toString();
+      stderrWrites.push(msg);
+      return origWrite(...args);
+    });
+
+    await serverAny.sleep();
+
+    const placeholderEvent = stderrWrites.find(w => w.includes('hnsw_snapshot_placeholder'));
+    expect(placeholderEvent).toBeDefined();
+    const parsed = JSON.parse(placeholderEvent!);
+    expect(parsed.vectorCount).toBe(5);
+    expect(parsed.detail).toContain('Native HNSW serialization unavailable');
+
+    stderrSpy.mockRestore();
   });
 });
