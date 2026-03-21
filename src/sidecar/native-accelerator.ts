@@ -15,11 +15,15 @@ interface NativeModules {
   graphNode: unknown | null;
   ruvllm: unknown | null;
   rvfWasm: unknown | null;
+  rvfSimd: unknown | null;
+  rvfVerify: unknown | null;
+  rvfQuantization: unknown | null;
 }
 
 const PACKAGE_NAMES = [
   'router', 'sona', 'core', 'attention',
   'gnn', 'graphNode', 'ruvllm', 'rvfWasm',
+  'rvfSimd', 'rvfVerify', 'rvfQuantization',
 ] as const;
 
 const PACKAGE_MAP: Record<string, string> = {
@@ -31,12 +35,16 @@ const PACKAGE_MAP: Record<string, string> = {
   graphNode: '@ruvector/graph-node',
   ruvllm: '@ruvector/ruvllm',
   rvfWasm: '@ruvector/rvf-wasm',
+  rvfSimd: '@ruvector/rvf-wasm',
+  rvfVerify: '@ruvector/rvf-wasm',
+  rvfQuantization: '@ruvector/rvf-wasm',
 };
 
 export class NativeAccelerator {
   private readonly modules: NativeModules = {
     router: null, sona: null, core: null, attention: null,
     gnn: null, graphNode: null, ruvllm: null, rvfWasm: null,
+    rvfSimd: null, rvfVerify: null, rvfQuantization: null,
   };
   private _level: DegradationLevel = DegradationLevel.Minimal;
   private _initialized = false;
@@ -71,8 +79,8 @@ export class NativeAccelerator {
   }
 
   private computeLevel(nativeCount: number): DegradationLevel {
-    if (nativeCount === 8) return DegradationLevel.Full;
-    if (nativeCount >= 4) return DegradationLevel.Learning;
+    if (nativeCount === 11) return DegradationLevel.Full;
+    if (nativeCount >= 6) return DegradationLevel.Learning;
     if (nativeCount >= 1) return DegradationLevel.Static;
     return DegradationLevel.Minimal;
   }

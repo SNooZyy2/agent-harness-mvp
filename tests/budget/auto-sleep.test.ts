@@ -25,7 +25,7 @@ describe('Auto-Sleep — NativeAccelerator memory release (ADR-005 B2, ADR-001 B
     const accel = new NativeAccelerator();
     await accel.initialize();
     accel.releaseMemory();
-    expect(accel.getMissingModules().length).toBe(8);
+    expect(accel.getMissingModules().length).toBe(11);
   });
 
   it('can re-initialize after releaseMemory (lazy reload)', async () => {
