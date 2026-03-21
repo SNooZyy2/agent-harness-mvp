@@ -27,8 +27,20 @@ export function normalizeRouteRequest(parsed: Record<string, unknown>): RouteReq
   }
   const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
   if (toolInput?.description) {
+    if (typeof toolInput.description !== 'string') {
+      throw new Error('taskDescription must be a string');
+    }
+    if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'number') {
+      throw new Error('sessionId must be a number');
+    }
+    if (parsed.agentType !== undefined && typeof parsed.agentType !== 'string') {
+      throw new Error('agentType must be a string');
+    }
+    if (parsed.taskCategory !== undefined && typeof parsed.taskCategory !== 'string') {
+      throw new Error('taskCategory must be a string');
+    }
     return {
-      taskDescription: String(toolInput.description),
+      taskDescription: toolInput.description,
       sessionId: parsed.sessionId as number | undefined,
       agentType: parsed.agentType as string | undefined,
       taskCategory: parsed.taskCategory as string | undefined,
@@ -109,12 +121,49 @@ export function normalizeLearnRequest(parsed: Record<string, unknown>): LearnReq
   const toolInput = parsed.tool_input as Record<string, unknown> | undefined;
   const toolResult = parsed.tool_result as Record<string, unknown> | undefined;
   if (toolInput?.description) {
+    if (typeof toolInput.description !== 'string') {
+      throw new Error('taskDescription must be a string');
+    }
     const model = parsed.model ?? toolResult?.model;
     if (!model) throw new Error('model required');
+    if (typeof model !== 'string') {
+      throw new Error('model must be a string');
+    }
+    if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'number') {
+      throw new Error('sessionId must be a number');
+    }
+    const outcome = toolResult?.outcome ?? 'success';
+    if (!['success', 'failure', 'partial', 'escalated'].includes(outcome as string)) {
+      throw new Error('outcome must be one of: success, failure, partial, escalated');
+    }
+    if (parsed.recommendedModel !== undefined && typeof parsed.recommendedModel !== 'string') {
+      throw new Error('recommendedModel must be a string');
+    }
+    if (parsed.taskCategory !== undefined && typeof parsed.taskCategory !== 'string') {
+      throw new Error('taskCategory must be a string');
+    }
+    if (toolResult?.findingsCount !== undefined && typeof toolResult.findingsCount !== 'number') {
+      throw new Error('findingsCount must be a number');
+    }
+    if (toolResult?.linesAnalyzed !== undefined && typeof toolResult.linesAnalyzed !== 'number') {
+      throw new Error('linesAnalyzed must be a number');
+    }
+    if (toolResult?.totalLines !== undefined && typeof toolResult.totalLines !== 'number') {
+      throw new Error('totalLines must be a number');
+    }
+    if (toolResult?.hasHighSeverity !== undefined && typeof toolResult.hasHighSeverity !== 'boolean') {
+      throw new Error('hasHighSeverity must be a boolean');
+    }
+    if (toolResult?.durationMs !== undefined && typeof toolResult.durationMs !== 'number') {
+      throw new Error('durationMs must be a number');
+    }
+    if (parsed.eventId !== undefined && typeof parsed.eventId !== 'string') {
+      throw new Error('eventId must be a string');
+    }
     return {
-      taskDescription: String(toolInput.description),
-      model: String(model),
-      outcome: (toolResult?.outcome as LearnRequest['outcome']) ?? 'success',
+      taskDescription: toolInput.description,
+      model,
+      outcome: outcome as LearnRequest['outcome'],
       sessionId: (parsed.sessionId as number) ?? 0,
       recommendedModel: parsed.recommendedModel as string | undefined,
       taskCategory: parsed.taskCategory as string | undefined,
