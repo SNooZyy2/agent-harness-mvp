@@ -1,55 +1,73 @@
 # Agent Harness
 
-A sidecar that teaches Claude Code to learn from its own outcomes.
-
-> *"The models know language. The harness knows how work gets done."*
+A local sidecar process that lets Claude Code record the outcomes of its tasks and use them to route later tasks.
 
 ## What it does
 
-Agent Harness sits alongside Claude Code and captures **trajectories** — the reasoning paths, routing decisions, and outcomes of every task. It turns that behavioral data into a feedback loop: what worked, what failed, and what to do differently next time.
+Claude Code decides on its own which model or subagent handles a task, and it does not remember how similar tasks went before.
+Agent Harness runs next to Claude Code as a localhost HTTP service and is connected through Claude Code hooks.
+Before a task, a hook asks the sidecar for a routing recommendation (Haiku, Sonnet or Opus) plus compact context, which is injected into the prompt.
+After a task, a hook reports the outcome, and the sidecar stores it as a trajectory in SQLite.
+Later routing decisions take these recorded outcomes into account.
+If the sidecar is down, the hooks produce no output and Claude Code behaves as it would without the harness.
 
-Over time, the system stops guessing and starts *knowing*.
+## Core features
 
-## Capabilities
-
-**Routing Intelligence** — SONA learns which model handles which task. Haiku for extraction, Opus for novel reasoning. Your hundredth task is routed better than your first.
-
-**Trajectory Recording** — Every task decomposition, strategy choice, and outcome is captured. Not the documents — the *playbook*.
-
-**Failure Forensics** — Failures teach more than successes. The system learns what to avoid and propagates fixes automatically.
-
-**Token Budget Control** — Hard ceiling on overhead. 10 core metrics. Auto-sleep when resources are scarce. The harness never costs more than it saves.
-
-**Resilience** — Circuit breakers, graceful degradation, fail-open semantics. If the harness breaks, your agent doesn't notice.
-
-**Cold-Start Seeding** — New sessions bootstrap from historical trajectories. No blank-slate problem.
-
-**EWC++ Consolidation** — New learning doesn't destroy old learning. The system only gets smarter.
+- **Model routing**: keyword rules, embedding similarity against intent examples, learned routing priors, a mixture-of-experts scorer and dependency-graph-aware routing.
+- **Trajectory recording and learning**: task steps and outcomes are stored, clustered into patterns and consolidated (EWC-style) by a background worker.
+- **Cold-start seeding and offline replay**: an ETL pipeline turns historical session data into trajectories, seeds the learner and replays sessions to measure routing accuracy.
+- **Symbol index**: tree-sitter based parsing of TypeScript code, import and dependency resolution, incremental rebuilds and a compact code manifest.
+- **Token budget and observability**: token ceilings, tiered budgets, slot filtering, metrics collection, memory ceilings, auto-sleep and an A/B tracking framework.
+- **Resilience**: circuit breakers, a five-level degradation hierarchy, an accuracy-gated breaker per workflow, PID locking, embedding-quality checks and threat detection for shell commands.
+- **Shadow mode**: the sidecar can compute routing decisions without injecting them, to measure accuracy before switching routing on.
 
 ## Architecture
 
 ```
-Claude Code ←→ Hook Scripts ←→ Sidecar HTTP Server ←→ harness.db
-                                      │
-                          ┌───────────┼───────────┐
-                        SONA      Trajectory    Budget
-                       Router     Recorder     Manager
+Claude Code <-> shell hooks (curl) <-> sidecar HTTP server (127.0.0.1) <-> SQLite (harness.db)
+                                              |
+                       routing | learning | symbol index | budget | resilience
 ```
 
-Localhost-only. Single-agent-first. No network calls. SQLite for storage. Shell hooks for integration.
+- **Hooks** (`scripts/hooks/`): seven shell scripts for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`.
+- **Sidecar** (`src/sidecar/`): Node.js HTTP server with the endpoints `/route`, `/learn`, `/record`, `/guard`, `/init`, `/shutdown`, `/manifest`, `/query`, `/consolidate`, `/health` and `/stats`.
+- **Modules** (`src/`): `routing`, `learning`, `index`, `budget`, `resilience`, `etl`, `hooks` and `shared`.
+- **Optional native acceleration**: the sidecar tries to load `@ruvector/*` packages at runtime and falls back to JavaScript implementations when they are not installed.
+
+Design principles: localhost only, single agent first, fail-open behaviour, no network calls from the sidecar.
+
+Stack: TypeScript, Node.js 20+, SQLite (better-sqlite3), tree-sitter, Vitest, tsup, ESLint, GitHub Actions CI.
+
+## How it was built
+
+The design is written down in ten Architecture Decision Records in `docs/adrs-final/` plus a bounded-context map.
+ADR-010 records the decision to build and harden the single-agent harness first and to defer multi-agent swarm coordination.
+The project draws on a prior code audit of the open-source ruvnet ecosystem (claude-flow, agentic-flow, agentdb, ruvector), summarised in `docs/ARCHITECTURE.md`; it is a new implementation, not a fork.
+Work was organised in GitHub milestones and issues, and each milestone was merged through a pull request after review cycles against the ADRs (see `docs/REVIEW-PLAN.md` and `docs/reviews/`).
+
+## Status
+
+Prototype and personal research project; it is not used in production.
+
+- Phase 1 (core learning loop) passed its exit review: offline replay over 148 historical sessions reached 91.1 % routing accuracy against a 60 % target (`docs/reviews/phase-1-exit.md`).
+  That figure was measured with the keyword fallback router on that dataset.
+- Milestones for symbol index, extended hooks and shadow mode, and hardening (agent booster, MoE scoring, dependency-graph routing, worker daemon, A/B testing) are merged.
+- A list of review warnings and follow-up items is still open in the issue tracker.
+- Multi-agent swarm coordination (ADR-009) is deferred.
+
+Size: about 8,700 lines of TypeScript in 61 source files and about 12,500 lines of tests in 73 test files with roughly 800 test cases (unit and integration).
 
 ## Quick start
+
+Requires Node.js 20 or newer.
 
 ```bash
 npm install
 npm run build
-npm test          # 771 tests
+npm test          # all tests
+npm run lint
+npm start         # starts the sidecar (port from HARNESS_PORT, default 7420)
 ```
 
-## Tech
-
-TypeScript · Node.js 20+ · SQLite · Vitest · tsup
-
-## Status
-
-Phase 1–3 complete. 91% replay accuracy. Single-agent operation hardened and stable.
+The hook configuration for Claude Code is generated by `src/hooks/hooks-config.ts` and points to the scripts in `scripts/hooks/` via `$HARNESS_DIR`.
+Setting `HARNESS_MODE=shadow` runs the routing hooks (`route.sh`, `pre-task.sh`) in shadow mode.
